@@ -1,0 +1,2 @@
+torchrun --nproc_per_node=8 train.py --depth=16 --bs=256 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data_path=data/imagenet
+# torchrun --nproc_per_node=8 train.py --depth=16 --bs=768 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data_path=data/imagenet
