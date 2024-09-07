@@ -17,9 +17,11 @@ local_output*
 *.ckpt
 *.log
 *.txt
+*.pb
 *.ipynb
 
 exp*
 data*
 exp/
 data/
+
