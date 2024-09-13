@@ -13,7 +13,7 @@ import dist
 from utils import arg_util, misc
 from utils.data import build_dataset
 from utils.data_sampler import DistInfiniteBatchSampler, EvalDistributedSampler
-from utils.misc import auto_resume
+from utils.misc import auto_resume, vis_img
 
 
 def build_everything(args: arg_util.Args):
@@ -90,7 +90,7 @@ def build_everything(args: arg_util.Args):
         init_adaln=args.aln, init_adaln_gamma=args.alng, init_head=args.hd, init_std=args.ini,
     )
     
-    vae_ckpt = 'vae_ch160v4096z32.pth'
+    vae_ckpt = 'exp/vae_ch160v4096z32.pth'
     if dist.is_local_master():
         if not os.path.exists(vae_ckpt):
             os.system(f'wget https://huggingface.co/FoundationVision/var/resolve/main/{vae_ckpt}')
@@ -295,7 +295,11 @@ def train_one_ep(ep: int, is_first_ep: bool, start_it: int, args: arg_util.Args,
         
         stepping = (g_it + 1) % args.ac == 0
         step_cnt += int(stepping)
-        
+        # for inp_id, one_ip in enumerate(inp):
+        #     save_folder = "exp/sample_gt_imagenet"
+        #     if not os.path.exists(save_folder):
+        #         os.mkdir(save_folder)
+        #     vis_img(one_ip, save_path=os.path.join(save_folder, f"label{label[inp_id].item()}_ep{ep}_it{it}_inp{inp_id}.png"))
         grad_norm, scale_log2 = trainer.train_step(
             it=it, g_it=g_it, stepping=stepping, metric_lg=me, tb_lg=tb_lg,
             inp_B3HW=inp, label_B=label, prog_si=prog_si, prog_wp_it=args.pgwp * iters_train,

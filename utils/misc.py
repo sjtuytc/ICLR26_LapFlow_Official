@@ -7,7 +7,7 @@ import sys
 import time
 from collections import defaultdict, deque
 from typing import Iterator, List, Tuple
-
+from PIL import Image
 import numpy as np
 import pytz
 import torch
@@ -379,3 +379,15 @@ def create_npz_from_sample_folder(sample_folder: str):
     np.savez(npz_path, arr_0=samples)
     print(f'Saved .npz file to {npz_path} [shape={samples.shape}].')
     return npz_path
+
+
+
+def denormalize_pm1_into_01(x):  # denormalize x from [-1, 1] to [0, 1] by (x + 1) / 2
+    return x.add(1).div(2)
+
+def vis_img(B3HW, save_path="test.png"):
+    re_scale_img = denormalize_pm1_into_01(B3HW).cpu().numpy()
+    recovered_image = np.transpose(re_scale_img * 255, (1, 2, 0))
+    image = Image.fromarray(recovered_image.astype('uint8'))
+    image.save(save_path)
+    return

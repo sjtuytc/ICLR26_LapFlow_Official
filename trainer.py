@@ -1,6 +1,8 @@
 import time
 from typing import List, Optional, Tuple, Union
-
+import os
+import numpy as np
+from PIL import Image
 import torch
 import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -101,7 +103,7 @@ class VARTrainer(object):
         # forward
         B, V = label_B.shape[0], self.vae_local.vocab_size
         self.var.require_backward_grad_sync = stepping
-        
+            
         gt_idx_Bl: List[ITen] = self.vae_local.img_to_idxBl(inp_B3HW)
         gt_BL = torch.cat(gt_idx_Bl, dim=1)
         x_BLCv_wo_first_l: Ten = self.quantize_local.idxBl_to_var_input(gt_idx_Bl)

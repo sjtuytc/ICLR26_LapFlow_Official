@@ -94,7 +94,5 @@ if evaluate:
 # npz_path = create_npz_from_sample_folder(save_folder)
 # print("NPZ file saved at,", npz_path)
 
-
-
 chw = torchvision.utils.make_grid(recon_B3HW, nrow=8, padding=0, pad_value=1.0)
 chw = chw.permute(1, 2, 0).mul_(255).cpu().numpy()

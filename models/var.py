@@ -1,11 +1,12 @@
 import math
 from functools import partial
 from typing import Optional, Tuple, Union
-
+import os
 import torch
 import torch.nn as nn
 from huggingface_hub import PyTorchModelHubMixin
-
+from PIL import Image
+import numpy as np
 import dist
 from models.basic_var import AdaLNBeforeHead, AdaLNSelfAttn
 from models.helpers import gumbel_softmax_with_rng, sample_with_top_k_top_p_
@@ -127,7 +128,7 @@ class VAR(nn.Module):
     def autoregressive_infer_cfg(
         self, B: int, label_B: Optional[Union[int, torch.LongTensor]],
         g_seed: Optional[int] = None, cfg=1.5, top_k=0, top_p=0.0,
-        more_smooth=False,
+        more_smooth=False, gt_images=None, gt_feed_step=None, save_folder=None
     ) -> torch.Tensor:   # returns reconstructed image (B, 3, H, W) in [0, 1]
         """
         only used for inference, on autoregressive mode
@@ -138,8 +139,16 @@ class VAR(nn.Module):
         :param top_k: top-k sampling
         :param top_p: top-p sampling
         :param more_smooth: smoothing the pred using gumbel softmax; only used in visualization, not used in FID/IS benchmarking
+        :param gt_images: ground truth images used for diagnosis only
         :return: if returns_vemb: list of embedding h_BChw := vae_embed(idx_Bl), else: list of idx_Bl
         """
+        if gt_images is not None:
+            # # Iterate over the model's parameters
+            # for name, param in self.vae_proxy[0].named_parameters():
+            #     print(f'Parameter {name} has data type {param.dtype}')
+            gt_idx_Bl = self.vae_proxy[0].img_to_idxBl(gt_images.float())
+            x_BLCv_wo_first_l = self.vae_quant_proxy[0].idxBl_to_var_input(gt_idx_Bl)
+        
         if g_seed is None: rng = None
         else: self.rng.manual_seed(g_seed); rng = self.rng
         
@@ -169,9 +178,9 @@ class VAR(nn.Module):
                 x = b(x=x, cond_BD=cond_BD_or_gss, attn_bias=None)
             logits_BlV = self.get_logits(x, cond_BD)
             
+            # the classifier-free guidance
             t = cfg * ratio
             logits_BlV = (1+t) * logits_BlV[:B] - t * logits_BlV[B:]
-            
             idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
             if not more_smooth: # this is the default case
                 h_BChw = self.vae_quant_proxy[0].embedding(idx_Bl)   # B, l, Cvae
@@ -181,10 +190,24 @@ class VAR(nn.Module):
             
             h_BChw = h_BChw.transpose_(1, 2).reshape(B, self.Cvae, pn, pn)
             f_hat, next_token_map = self.vae_quant_proxy[0].get_next_autoregressive_input(si, len(self.patch_nums), f_hat, h_BChw)
-            if si != self.num_stages_minus_1:   # prepare for next stage
-                next_token_map = next_token_map.view(B, self.Cvae, -1).transpose(1, 2)
-                next_token_map = self.word_embed(next_token_map) + lvl_pos[:, cur_L:cur_L + self.patch_nums[si+1] ** 2]
-                next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
+            
+            # debug by Zelin
+            test_images = self.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)
+            for idx, test_image in enumerate(test_images):
+                result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
+                image = Image.fromarray(result_image.astype('uint8'))
+                image.save(os.path.join(save_folder, "label_" + str(label_B[idx].item()) + "_index_" +str(idx) + "_step_" + str(si) + "_test.png"))
+            if gt_images is not None and si < gt_feed_step:
+                gt_token_map_full = self.word_embed(x_BLCv_wo_first_l.float())
+                if si != self.num_stages_minus_1:   # prepare for next stage
+                    gt_token_map = gt_token_map_full[:, cur_L - 1:cur_L - 1 + self.patch_nums[si+1] ** 2]
+                    next_token_map = gt_token_map + lvl_pos[:, cur_L:cur_L + self.patch_nums[si+1] ** 2]
+                    next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
+            else:
+                if si != self.num_stages_minus_1:   # prepare for next stage
+                    next_token_map = next_token_map.view(B, self.Cvae, -1).transpose(1, 2)
+                    next_token_map = self.word_embed(next_token_map) + lvl_pos[:, cur_L:cur_L + self.patch_nums[si+1] ** 2]
+                    next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
         
         for b in self.blocks: b.attn.kv_caching(False)
         return self.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)   # de-normalize, from [-1, 1] to [0, 1]
@@ -192,7 +215,7 @@ class VAR(nn.Module):
     def forward(self, label_B: torch.LongTensor, x_BLCv_wo_first_l: torch.Tensor) -> torch.Tensor:  # returns logits_BLV
         """
         :param label_B: label_B
-        :param x_BLCv_wo_first_l: teacher forcing input (B, self.L-self.first_l, self.Cvae)
+        :param x_BLCv_wo_first_l: teacher forcing input (B, patches of self.L-self.first_l, self.Cvae)
         :return: logits BLV, V is vocab_size
         """
         bg, ed = self.begin_ends[self.prog_si] if self.prog_si >= 0 else (0, self.L)
