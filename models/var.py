@@ -11,6 +11,7 @@ import dist
 from models.basic_var import AdaLNBeforeHead, AdaLNSelfAttn
 from models.helpers import gumbel_softmax_with_rng, sample_with_top_k_top_p_
 from models.vqvae import VQVAE, VectorQuantizer2
+from utils.misc import vis_img
 
 
 class SharedAdaLin(nn.Linear):
@@ -191,11 +192,12 @@ class VAR(nn.Module):
             f_hat, next_token_map = self.vae_quant_proxy[0].get_next_autoregressive_input(si, len(self.patch_nums), f_hat, h_BChw)
             
             # debug by Zelin
-            test_images = self.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)
-            for idx, test_image in enumerate(test_images):
-                result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
-                image = Image.fromarray(result_image.astype('uint8'))
-                image.save(os.path.join(save_folder, "label_" + str(label_B[idx].item()) + "_index_" +str(idx) + "_step_" + str(si) + "_test.png"))
+            if si == self.num_stages_minus_1:
+                test_images = self.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)
+                for idx, test_image in enumerate(test_images):
+                    result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
+                    image = Image.fromarray(result_image.astype('uint8'))
+                    image.save(os.path.join(save_folder, "label_" + str(label_B[idx].item()) + "_index_" +str(idx) + "_gt_step_" + f"{gt_feed_step:02}" + "_test.png"))
             if gt_images is not None and si < gt_feed_step:
                 gt_token_map_full = self.word_embed(x_BLCv_wo_first_l.float())
                 if si != self.num_stages_minus_1:   # prepare for next stage

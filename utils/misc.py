@@ -385,8 +385,8 @@ def create_npz_from_sample_folder(sample_folder: str):
 def denormalize_pm1_into_01(x):  # denormalize x from [-1, 1] to [0, 1] by (x + 1) / 2
     return x.add(1).div(2)
 
-def vis_img(B3HW, save_path="test.png"):
-    re_scale_img = denormalize_pm1_into_01(B3HW).cpu().numpy()
+def vis_img(img_3HW, save_path="test.png"):
+    re_scale_img = denormalize_pm1_into_01(img_3HW).cpu().numpy()
     recovered_image = np.transpose(re_scale_img * 255, (1, 2, 0))
     image = Image.fromarray(recovered_image.astype('uint8'))
     image.save(save_path)
