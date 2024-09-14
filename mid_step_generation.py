@@ -11,6 +11,7 @@ from utils.misc import create_npz_from_sample_folder
 from utils.data import normalize_01_into_pm1
 from torchvision.transforms import InterpolationMode, transforms
 from models.helpers import gumbel_softmax_with_rng, sample_with_top_k_top_p_
+from tqdm import tqdm
 
 
 # Combine images horizontally
@@ -156,19 +157,20 @@ torch.backends.cudnn.benchmark = False
 inference = True
 # gt_feed_step = 3
 # save_path
-save_folder = f"exp/v9_varied_gt_step_comparison"
+exp_name = 'v10_varied_gt_step_comparison'
+save_folder = os.path.join('exp', exp_name)
 if not os.path.exists(save_folder):
     os.mkdir(save_folder)
 
 if inference:
     # Loop through each class and sample 50 images
     load_B = 50
-    top_k = 1  # default 900
+    top_k = 900  # default 900
     top_p = 0.95  # default 0.95
     rng = torch.Generator(device=device)
     with torch.inference_mode():
         with torch.autocast('cuda', enabled=True, dtype=torch.float16, cache_enabled=True):
-            for gt_feed_step in range(1, 12):
+            for gt_feed_step in tqdm(range(1, 12)):
                 print("Infering step", gt_feed_step)
                 original_images, original_labels, gt_images, label_B = load_images("exp/sample_gt_imagenet", load_B)
                 gt_images, label_B = gt_images.float().to(device), label_B.to(device)
@@ -176,12 +178,29 @@ if inference:
                 # new testing code (following exactly what training does)
                 vqvae = var.vae_proxy[0]
 
-                # official test code
+                # official test code for multiple timesteps
                 recon_B3HW = var.autoregressive_infer_cfg(B=len(label_B), label_B=label_B, cfg=cfg, top_k=top_k, top_p=top_p, 
                                                         g_seed=seed, more_smooth=more_smooth, gt_images=gt_images, 
                                                         gt_feed_step=gt_feed_step, save_folder=save_folder)
-                np_recon_B3HW = recon_B3HW.cpu().numpy() * 255
-            
+                
+                # gt_idx_Bl = vqvae.img_to_idxBl(gt_images)
+                # gt_BL = torch.cat(gt_idx_Bl, dim=1)
+                # x_BLCv_wo_first_l = var.vae_quant_proxy[0].idxBl_to_var_input(gt_idx_Bl) # this is GT
+                # logits_BlV = var(label_B, x_BLCv_wo_first_l)
+                # idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
+                # sizes = [tensor.shape[1] for tensor in gt_idx_Bl]
+                # idx_list = torch.split(idx_Bl, sizes, dim=1)
+                # # combine GT and pred
+                # fused_idx_list = gt_idx_Bl[:-1] + [idx_list[-1]]
+                # x_BLCv_wo_first_l = var.vae_quant_proxy[0].idxBl_to_var_input(fused_idx_list)
+                # embed = x_BLCv_wo_first_l[:, -16*16:, :].reshape(-1, 16 * 16, var.Cvae)
+                # embed = embed.transpose(1, 2).reshape(-1, var.Cvae, 16, 16)
+                # test_images = var.vae_proxy[0].fhat_to_img(embed).add_(1).mul_(0.5)
+                # for idx, test_image in enumerate(test_images):
+                #     result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
+                #     image = Image.fromarray(result_image.astype('uint8'))
+                #     image.save(os.path.join(save_folder, "label_" + str(label_B[idx].item()) + "_index_" +str(idx) + "_gt_last.png"))
+                # one-step test
     # save gt
     file_path = ""
     for b_id in range(len(label_B)):

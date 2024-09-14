@@ -144,12 +144,11 @@ class VAR(nn.Module):
         :return: if returns_vemb: list of embedding h_BChw := vae_embed(idx_Bl), else: list of idx_Bl
         """
         if gt_images is not None:
-            # # Iterate over the model's parameters
-            # for name, param in self.vae_proxy[0].named_parameters():
-            #     print(f'Parameter {name} has data type {param.dtype}')
             gt_idx_Bl = self.vae_proxy[0].img_to_idxBl(gt_images.float())
             x_BLCv_wo_first_l = self.vae_quant_proxy[0].idxBl_to_var_input(gt_idx_Bl)
-        
+            sos = self.class_emb(label_B).unsqueeze(1)
+            gt_token_map_full = torch.cat((sos, self.word_embed(x_BLCv_wo_first_l.float())), dim=1)
+
         if g_seed is None: rng = None
         else: self.rng.manual_seed(g_seed); rng = self.rng
         
@@ -176,32 +175,36 @@ class VAR(nn.Module):
             AdaLNSelfAttn.forward
             for b in self.blocks:
                 x = b(x=x, cond_BD=cond_BD_or_gss, attn_bias=None)
-            logits_BlV = self.get_logits(x, cond_BD)
             
-            # the classifier-free guidance
-            t = cfg * ratio
-            logits_BlV = (1+t) * logits_BlV[:B] - t * logits_BlV[B:]
-            idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
+            if gt_images is not None and si < gt_feed_step:  # debug by Zelin
+                idx_Bl = gt_idx_Bl[si]  # debug by Zelin
+            else:
+                logits_BlV = self.get_logits(x, cond_BD)
+                # the classifier-free guidance
+                t = cfg * ratio
+                logits_BlV = (1+t) * logits_BlV[:B] - t * logits_BlV[B:]
+                idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
+            
             if not more_smooth: # this is the default case
                 h_BChw = self.vae_quant_proxy[0].embedding(idx_Bl)   # B, l, Cvae
             else:   # not used when evaluating FID/IS/Precision/Recall
                 gum_t = max(0.27 * (1 - ratio * 0.95), 0.005)   # refer to mask-git
                 h_BChw = gumbel_softmax_with_rng(logits_BlV.mul(1 + ratio), tau=gum_t, hard=False, dim=-1, rng=rng) @ self.vae_quant_proxy[0].embedding.weight.unsqueeze(0)
-            
+
             h_BChw = h_BChw.transpose_(1, 2).reshape(B, self.Cvae, pn, pn)
             f_hat, next_token_map = self.vae_quant_proxy[0].get_next_autoregressive_input(si, len(self.patch_nums), f_hat, h_BChw)
             
-            # debug by Zelin
+            # debug by Zelin, save image
             if si == self.num_stages_minus_1:
                 test_images = self.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)
                 for idx, test_image in enumerate(test_images):
                     result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
                     image = Image.fromarray(result_image.astype('uint8'))
                     image.save(os.path.join(save_folder, "label_" + str(label_B[idx].item()) + "_index_" +str(idx) + "_gt_step_" + f"{gt_feed_step:02}" + "_test.png"))
+            # debug by Zelin, propagate features
             if gt_images is not None and si < gt_feed_step:
-                gt_token_map_full = self.word_embed(x_BLCv_wo_first_l.float())
                 if si != self.num_stages_minus_1:   # prepare for next stage
-                    gt_token_map = gt_token_map_full[:, cur_L - 1:cur_L - 1 + self.patch_nums[si+1] ** 2]
+                    gt_token_map = gt_token_map_full[:, cur_L:cur_L + self.patch_nums[si+1] ** 2]
                     next_token_map = gt_token_map + lvl_pos[:, cur_L:cur_L + self.patch_nums[si+1] ** 2]
                     next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
             else:
@@ -209,6 +212,12 @@ class VAR(nn.Module):
                     next_token_map = next_token_map.view(B, self.Cvae, -1).transpose(1, 2)
                     next_token_map = self.word_embed(next_token_map) + lvl_pos[:, cur_L:cur_L + self.patch_nums[si+1] ** 2]
                     next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
+            
+            # original
+            # if si != self.num_stages_minus_1:   # prepare for next stage
+            #     next_token_map = next_token_map.view(B, self.Cvae, -1).transpose(1, 2)
+            #     next_token_map = self.word_embed(next_token_map) + lvl_pos[:, cur_L:cur_L + self.patch_nums[si+1] ** 2]
+            #     next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
         
         for b in self.blocks: b.attn.kv_caching(False)
         return self.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)   # de-normalize, from [-1, 1] to [0, 1]
