@@ -157,7 +157,7 @@ torch.backends.cudnn.benchmark = False
 inference = True
 # gt_feed_step = 3
 # save_path
-exp_name = 'v10_varied_gt_step_comparison'
+exp_name = f'v10_varied_gt_step_comparison_cfg_{cfg}'
 save_folder = os.path.join('exp', exp_name)
 if not os.path.exists(save_folder):
     os.mkdir(save_folder)
@@ -215,6 +215,6 @@ all_img_sequences = []
 for filter_name in selected_images:
     one_seq_image_paths = sorted([os.path.join(save_folder, x) for x in image_paths if filter_name in x])
     all_img_sequences.append(one_seq_image_paths)
-output_image_path = os.path.join(save_folder, "z_combined_output.png")
+output_image_path = os.path.join(save_folder, exp_name + "_combined_output.png")
 merge_images_sequences(all_img_sequences, output_image_path)
 import pdb; pdb.set_trace()
