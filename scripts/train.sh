@@ -1,12 +1,8 @@
 # training command
-CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 torchrun --nproc_per_node=6 train.py --depth=16 --bs=300 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data_path=data/imagenet
+CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 torchrun --nproc_per_node=6 train.py --depth=16 --bs=300 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data_path=data/imagenet --local_out_dir_path exp/baseline_sep_18
 # torchrun --nproc_per_node=8 train.py --depth=16 --bs=768 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data_path=data/imagenet
 
-# generate npz file
-python evaluate_fid.py
-
-# get FID scores
-python openai_evaluator.py data/imagenet/gt_npz/VIRTUAL_imagenet256_labeled.npz exp/test_1.npz
 
 # debug command
 python train.py --depth=16 --bs=8 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data_path=data/imagenet
+

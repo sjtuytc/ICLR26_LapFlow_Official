@@ -195,7 +195,7 @@ class VAR(nn.Module):
             f_hat, next_token_map = self.vae_quant_proxy[0].get_next_autoregressive_input(si, len(self.patch_nums), f_hat, h_BChw)
             
             # debug by Zelin, save image
-            if si == self.num_stages_minus_1:
+            if gt_images is not None and si == self.num_stages_minus_1:
                 test_images = self.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)
                 for idx, test_image in enumerate(test_images):
                     result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))

@@ -18,13 +18,17 @@ MODEL_DEPTH = 16
 assert MODEL_DEPTH in {16, 20, 24, 30}
 
 
-# download checkpoint
-hf_home = 'https://huggingface.co/FoundationVision/var/resolve/main'
-vae_ckpt, var_ckpt = 'vae_ch160v4096z32.pth', f'var_d{MODEL_DEPTH}.pth'
-if not osp.exists(vae_ckpt): 
-    os.system(f'wget {hf_home}/{vae_ckpt}')
-if not osp.exists(var_ckpt): 
-    os.system(f'wget {hf_home}/{var_ckpt}')
+# # download checkpoint
+# hf_home = 'https://huggingface.co/FoundationVision/var/resolve/main'
+# vae_ckpt, var_ckpt = 'vae_ch160v4096z32.pth', f'var_d{MODEL_DEPTH}.pth'
+# if not osp.exists(vae_ckpt): 
+#     os.system(f'wget {hf_home}/{vae_ckpt}')
+# if not osp.exists(var_ckpt): 
+#     os.system(f'wget {hf_home}/{var_ckpt}')
+var_exp_folder = "exp/baseline_sep_18"
+image_save_folder = os.path.join(var_exp_folder, "test_images")
+vae_ckpt = "exp/vae_ch160v4096z32.pth"
+var_ckpt = os.path.join(var_exp_folder, "ar-ckpt-best.pth")
 
 # build vae, var
 patch_nums = (1, 2, 3, 4, 5, 6, 8, 10, 13, 16)
@@ -38,7 +42,8 @@ if 'vae' not in globals() or 'var' not in globals():
 
 # load checkpoints
 vae.load_state_dict(torch.load(vae_ckpt, map_location='cpu'), strict=True)
-var.load_state_dict(torch.load(var_ckpt, map_location='cpu'), strict=True)
+var_state_dict = torch.load(var_ckpt, map_location='cpu')
+var.load_state_dict(var_state_dict['trainer']['var_wo_ddp'])
 vae.eval(), var.eval()
 for p in vae.parameters(): p.requires_grad_(False)
 for p in var.parameters(): p.requires_grad_(False)
@@ -68,9 +73,8 @@ torch.backends.cuda.matmul.allow_tf32 = bool(tf32)
 torch.set_float32_matmul_precision('high' if tf32 else 'highest')
 
 # save_path
-save_folder = "exp/test_1"
-if not os.path.exists(save_folder):
-    os.mkdir(save_folder)
+if not os.path.exists(image_save_folder):
+    os.mkdir(image_save_folder)
 
 evaluate = False
 
@@ -86,13 +90,15 @@ if evaluate:
                 file_path = ""
                 for b_id in range(B):
                     image = Image.fromarray(np.transpose(np_recon_B3HW[b_id], (1, 2, 0)).astype('uint8'))
-                    file_path = os.path.join(save_folder, str(label) + "_" + str(b_id) + ".png")
+                    file_path = os.path.join(image_save_folder, str(label) + "_" + str(b_id) + ".png")
                     image.save(file_path)
     print("Inference finished.")
 
-# print("Create NPZ from the sample folder.")
-# npz_path = create_npz_from_sample_folder(save_folder)
-# print("NPZ file saved at,", npz_path)
+print("Create NPZ from the sample folder.")
+npz_path = create_npz_from_sample_folder(image_save_folder)
+print("NPZ file saved at,", npz_path)
 
 chw = torchvision.utils.make_grid(recon_B3HW, nrow=8, padding=0, pad_value=1.0)
 chw = chw.permute(1, 2, 0).mul_(255).cpu().numpy()
+
+import pdb; pdb.set_trace()

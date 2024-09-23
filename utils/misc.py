@@ -374,6 +374,7 @@ def create_npz_from_sample_folder(sample_folder: str):
             sample_np = np.asarray(sample_pil).astype(np.uint8)
         samples.append(sample_np)
     samples = np.stack(samples)
+    import pdb; pdb.set_trace()
     assert samples.shape == (50_000, samples.shape[1], samples.shape[2], 3)
     npz_path = f'{sample_folder}.npz'
     np.savez(npz_path, arr_0=samples)
