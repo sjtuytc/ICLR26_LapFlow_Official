@@ -17,7 +17,7 @@ from models.vqvae import VQVAE
 from tqdm import tqdm
 
 
-exp_name = f'sep26_vqvae_direct'
+exp_name = f'sep26_vqvae_shortcut'
 selected_images = ["label_100_index_0", "label_107_index_13", "label_101_index_10"]
 selected_labels = [100, 107, 101]
 
@@ -180,14 +180,27 @@ def var_original_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth,
     return var.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)   # de-normalize, from [-1, 1] to [0, 1]
 
 
-def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth, gt_images, gt_feed_step=None, save_folder=None):
+def prepare_gt_feed_for_shotcut_generation(gt_images, select_step, patch_nums):
     gt_idx_Bl = var.vae_proxy[0].img_to_idxBl(gt_images.float())
     x_BLCv_wo_first_l = var.vae_quant_proxy[0].idxBl_to_var_input(gt_idx_Bl)
+    # compute total selected patches
+    selected_pn = 0
+    for idx, pn in enumerate(patch_nums):
+        if idx == 0:
+            continue
+        selected_pn += pn * pn
+        if idx >= select_step - 1:
+            break
+    x_BLCv_wo_first_l_selected = x_BLCv_wo_first_l[:, :selected_pn, :]
+    return gt_idx_Bl[:select_step], x_BLCv_wo_first_l_selected
+
+
+def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth, gt_idx_Bl_selected, 
+                                x_BLCv_wo_first_l_selected, gt_feed_step=None, save_folder=None, showname=None):
     sos = var.class_emb(label_B).unsqueeze(1)
-    gt_token_map_full = torch.cat((sos, var.word_embed(x_BLCv_wo_first_l.float())), dim=1)
-
+    gt_token_map_full = torch.cat((sos, var.word_embed(x_BLCv_wo_first_l_selected.float())), dim=1)
+    
     B = len(label_B)
-
     if g_seed is None: rng = None
     else: var.rng.manual_seed(g_seed); rng = var.rng
     
@@ -216,7 +229,7 @@ def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth,
             x = b(x=x, cond_BD=cond_BD_or_gss, attn_bias=None)
         
         if si < gt_feed_step:
-            idx_Bl = gt_idx_Bl[si]
+            idx_Bl = gt_idx_Bl_selected[si]
         else:
             logits_BlV = var.get_logits(x, cond_BD)
             # the classifier-free guidance
@@ -238,7 +251,7 @@ def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth,
             for idx, test_image in enumerate(test_images):
                 result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
                 image = Image.fromarray(result_image.astype('uint8'))
-                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_index_{idx}_showname_gt_teacher_forcing.png"))
+                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_index_{idx}_showname_{showname}.png"))
     
         # debug by Zelin, propagate features
         if si < gt_feed_step:
@@ -268,9 +281,12 @@ if inference:
             original_images, original_labels, gt_images, label_B = load_images("exp/sample_gt_imagenet", load_B, selected_labels)
             gt_images, label_B = gt_images.float().to(device), label_B.to(device)
             multi_scale_vqvae_reconstruction(vae, gt_images, label_B, save_folder, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), showname="Multi-scale VQVAE")
-            single_scale_vqvae_force_recon(vae, gt_images, label_B, save_folder, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), showname="Single-scale VQVAE")
+            # single_scale_vqvae_force_recon(vae, gt_images, label_B, save_folder, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), showname="Single")
             # var_original_reconstruction(label_B, cfg, top_k, top_p, seed, more_smooth, save_folder)
-            # var_shortcut_reconstruction(label_B, cfg, top_k, top_p, seed, more_smooth, gt_images, gt_feed_step=3, save_folder=save_folder)
+
+            
+            gt_idx_Bl_selected, x_BLCv_wo_first_l_selected = prepare_gt_feed_for_shotcut_generation(gt_images, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16))
+            var_shortcut_reconstruction(label_B, cfg, top_k, top_p, seed, more_smooth, gt_idx_Bl_selected, x_BLCv_wo_first_l_selected, gt_feed_step=3, save_folder=save_folder, showname="ShortCutGT")
             print("Inference finished.")
 
     # save gt
@@ -286,9 +302,15 @@ image_paths = sorted(os.listdir(save_folder))
 all_img_sequences = []
 all_label_sequences = []
 for filter_name in selected_images:
+    # add each instance
     one_seq_image_paths = sorted([os.path.join(save_folder, x) for x in image_paths if filter_name in x])
+    one_seq_labels = [one_p.split('_showname_')[1].split('.')[0] for one_p in one_seq_image_paths]
+    sorted_indices = [i for i, _ in sorted(enumerate(one_seq_labels), key=lambda x: x[1])]
+    one_seq_image_paths = [one_seq_image_paths[i] for i in sorted_indices]
+    one_seq_labels = [one_seq_labels[i] for i in sorted_indices]
     all_img_sequences.append(one_seq_image_paths)
-    all_label_sequences.append([one_p.split('_showname_')[1].split('.')[0] for one_p in one_seq_image_paths])
+    all_label_sequences.append(one_seq_labels)
+
 output_image_path = os.path.join(save_folder, exp_name + "_combined_output.png")
 merge_images_sequences_with_labels(all_img_sequences, all_label_sequences, output_image_path, font_size=30)
 import pdb; pdb.set_trace()
