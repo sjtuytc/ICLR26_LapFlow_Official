@@ -17,8 +17,12 @@ from utils.misc import auto_resume, vis_img
 
 
 def build_everything(args: arg_util.Args):
-    # resume
-    auto_resume_info, start_ep, start_it, trainer_state, args_state = auto_resume(args, 'ar-ckpt*.pth')
+    if not args.no_resume:
+        # resume
+        auto_resume_info, start_ep, start_it, trainer_state, args_state = auto_resume(args, 'ar-ckpt*.pth')
+    else:
+        start_ep = start_it = 0
+        auto_resume_info, trainer_state = [], {}
     # create tensorboard logger
     tb_lg: misc.TensorboardLogger
     with_tb_lg = dist.is_master()
@@ -77,19 +81,28 @@ def build_everything(args: arg_util.Args):
     
     # build models
     from torch.nn.parallel import DistributedDataParallel as DDP
-    from models import VAR, VQVAE, build_vae_var
-    from trainer import VARTrainer
+    from models import VAR, VQVAE, build_vae_var, build_vae_ar
+    from trainer import VARTrainer, ARTrainer
     from utils.amp_sc import AmpOptimizer
     from utils.lr_control import filter_params
     
-    vae_local, var_wo_ddp = build_vae_var(
-        V=4096, Cvae=32, ch=160, share_quant_resi=4,        # hard-coded VQVAE hyperparameters
-        device=dist.get_device(), patch_nums=args.patch_nums,
-        num_classes=num_classes, depth=args.depth, shared_aln=args.saln, attn_l2_norm=args.anorm,
-        flash_if_available=args.fuse, fused_if_available=args.fuse,
-        init_adaln=args.aln, init_adaln_gamma=args.alng, init_head=args.hd, init_std=args.ini,
-    )
-    
+    if args.model_name == "ar":
+        vae_local, var_wo_ddp = build_vae_ar(
+            V=4096, Cvae=32, ch=160, share_quant_resi=4,
+            device=dist.get_device(), patch_nums=args.patch_nums, select_step=args.select_step,
+            num_classes=num_classes, depth=args.depth, shared_aln=args.saln, attn_l2_norm=args.anorm,
+            flash_if_available=args.fuse, fused_if_available=args.fuse,
+            init_adaln=args.aln, init_adaln_gamma=args.alng, init_head=args.hd, init_std=args.ini,
+        )
+    else:
+        vae_local, var_wo_ddp = build_vae_var(
+            V=4096, Cvae=32, ch=160, share_quant_resi=4,        # hard-coded VQVAE hyperparameters
+            device=dist.get_device(), patch_nums=args.patch_nums,
+            num_classes=num_classes, depth=args.depth, shared_aln=args.saln, attn_l2_norm=args.anorm,
+            flash_if_available=args.fuse, fused_if_available=args.fuse,
+            init_adaln=args.aln, init_adaln_gamma=args.alng, init_head=args.hd, init_std=args.ini,
+        )
+        
     vae_ckpt = 'exp/vae_ch160v4096z32.pth'
     if dist.is_local_master():
         if not os.path.exists(vae_ckpt):
@@ -98,13 +111,13 @@ def build_everything(args: arg_util.Args):
     vae_local.load_state_dict(torch.load(vae_ckpt, map_location='cpu'), strict=True)
     
     vae_local: VQVAE = args.compile_model(vae_local, args.vfast)
-    var_wo_ddp: VAR = args.compile_model(var_wo_ddp, args.tfast)
+    var_wo_ddp = args.compile_model(var_wo_ddp, args.tfast)
     var: DDP = (DDP if dist.initialized() else NullDDP)(var_wo_ddp, device_ids=[dist.get_local_rank()], find_unused_parameters=False, broadcast_buffers=False)
     
-    print(f'[INIT] VAR model = {var_wo_ddp}\n\n')
+    # print(f'[INIT] VAR model = {var_wo_ddp}\n\n')
     count_p = lambda m: f'{sum(p.numel() for p in m.parameters())/1e6:.2f}'
     print(f'[INIT][#para] ' + ', '.join([f'{k}={count_p(m)}' for k, m in (('VAE', vae_local), ('VAE.enc', vae_local.encoder), ('VAE.dec', vae_local.decoder), ('VAE.quant', vae_local.quantize))]))
-    print(f'[INIT][#para] ' + ', '.join([f'{k}={count_p(m)}' for k, m in (('VAR', var_wo_ddp),)]) + '\n\n')
+    print(f'[INIT][#para] ' + ', '.join([f'{k}={count_p(m)}' for k, m in (('VAR / AR', var_wo_ddp),)]) + '\n\n')
     
     # build optimizer
     names, paras, para_groups = filter_params(var_wo_ddp, nowd_keys={
@@ -128,11 +141,19 @@ def build_everything(args: arg_util.Args):
     del names, paras, para_groups
     
     # build trainer
-    trainer = VARTrainer(
-        device=args.device, patch_nums=args.patch_nums, resos=args.resos,
-        vae_local=vae_local, var_wo_ddp=var_wo_ddp, var=var,
-        var_opt=var_optim, label_smooth=args.ls,
-    )
+    if args.model_name == "ar":
+        trainer = ARTrainer(
+            device=args.device, patch_nums=args.patch_nums, select_step=args.select_step,
+            resos=args.resos,
+            vae_local=vae_local, var_wo_ddp=var_wo_ddp, ar=var,
+            ar_opt=var_optim, label_smooth=args.ls,
+        )
+    else:
+        trainer = VARTrainer(
+            device=args.device, patch_nums=args.patch_nums, resos=args.resos,
+            vae_local=vae_local, var_wo_ddp=var_wo_ddp, var=var,
+            var_opt=var_optim, label_smooth=args.ls,
+        )
     if trainer_state is not None and len(trainer_state):
         trainer.load_state_dict(trainer_state, strict=False, skip_vae=True) # don't load vae again
     del vae_local, var_wo_ddp, var, var_optim
@@ -203,10 +224,19 @@ def main_training():
         args.L_mean, args.L_tail, args.acc_mean, args.acc_tail, args.grad_norm = L_mean, L_tail, acc_mean, acc_tail, grad_norm
         args.cur_ep = f'{ep+1}/{args.ep}'
         args.remain_time, args.finish_time = remain_time, finish_time
-        
         AR_ep_loss = dict(L_mean=L_mean, L_tail=L_tail, acc_mean=acc_mean, acc_tail=acc_tail)
-        is_val_and_also_saving = (ep + 1) % 10 == 0 or (ep + 1) == args.ep
+        is_val_and_also_saving = ep % 10 == 0 or ep == args.ep
         if is_val_and_also_saving:
+            if dist.is_local_master():
+                local_output_epoch_ckpt = os.path.join(args.local_out_dir_path, f'ar-ckpt-ep-{ep}.pth')
+                print(f'[saving ckpt] ...', end='', flush=True)
+                torch.save({
+                    'epoch':    ep+1,
+                    'iter':     0,
+                    'trainer':  trainer.state_dict(),
+                    'args':     args.state_dict(),
+                }, local_output_epoch_ckpt)
+                print(f'     [saving ckpt](*) finished!  @ {local_output_epoch_ckpt}', flush=True, clean=True)
             val_loss_mean, val_loss_tail, val_acc_mean, val_acc_tail, tot, cost = trainer.eval_ep(ld_val)
             best_updated = best_val_loss_tail > val_loss_tail
             best_val_loss_mean, best_val_loss_tail = min(best_val_loss_mean, val_loss_mean), min(best_val_loss_tail, val_loss_tail)
@@ -280,7 +310,11 @@ def train_one_ep(ep: int, is_first_ep: bool, start_it: int, args: arg_util.Args,
         args.cur_it = f'{it+1}/{iters_train}'
         
         wp_it = args.wp * iters_train
-        min_tlr, max_tlr, min_twd, max_twd = lr_wd_annealing(args.sche, trainer.var_opt.optimizer, args.tlr, args.twd, args.twde, g_it, wp_it, max_it, wp0=args.wp0, wpe=args.wpe)
+        if args.model_name == "ar":
+            optim = trainer.ar_opt.optimizer
+        else:
+            optim = trainer.var_opt.optimizer
+        min_tlr, max_tlr, min_twd, max_twd = lr_wd_annealing(args.sche, optim, args.tlr, args.twd, args.twde, g_it, wp_it, max_it, wp0=args.wp0, wpe=args.wpe)
         args.cur_lr, args.cur_wd = max_tlr, max_twd
         
         if args.pg: # default: args.pg == 0.0, means no progressive training, won't get into this
