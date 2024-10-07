@@ -27,11 +27,12 @@ class AR(nn.Module):
         norm_eps=1e-6, shared_aln=False, cond_drop_rate=0.1,
         attn_l2_norm=False, select_step=4,
         patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16),   # 10 steps by default
-        flash_if_available=True, fused_if_available=True,
+        flash_if_available=True, fused_if_available=True, original_VAR=True,
     ):
         super().__init__()
         # 0. hyperparameters
         assert embed_dim % num_heads == 0
+        self.original_VAR = original_VAR
         self.Cvae, self.V = vae_local.Cvae, vae_local.vocab_size
         self.depth, self.C, self.D, self.num_heads = depth, embed_dim, embed_dim, num_heads
         
@@ -44,7 +45,7 @@ class AR(nn.Module):
             if idx >= select_step - 1:
                 break
         self.L = sum(pn ** 2 for pn in self.patch_nums)
-        self.first_l = self.patch_nums[0] ** 2
+        self.first_l = self.patch_nums[0] ** 2  # = 1
         self.begin_ends = []
         cur = 0
         for i, pn in enumerate(self.patch_nums):
@@ -114,12 +115,13 @@ class AR(nn.Module):
         dT = d.transpose(1, 2)    # dT: 11L
         lvl_1L = dT[:, 0].contiguous()
         self.register_buffer('lvl_1L', lvl_1L)
-        # attn_bias_for_masking = torch.where(d >= dT, 0., -torch.inf).reshape(1, 1, self.L, self.L)
-        # self.register_buffer('attn_bias_for_masking', attn_bias_for_masking.contiguous())
-        
-        mask = (torch.triu(torch.ones(self.selected_pn, self.selected_pn)) == 1).transpose(0, 1)
-        mask = mask.float().masked_fill(mask == 0, float('-inf')).masked_fill(mask == 1, float(0.0)).reshape(1, 1, self.selected_pn, self.selected_pn)
-        self.register_buffer('autoregressive_attn_mask', mask)
+        if self.original_VAR:
+            attn_bias_for_masking = torch.where(d >= dT, 0., -torch.inf).reshape(1, 1, self.L, self.L)
+            self.register_buffer('attn_bias_for_masking', attn_bias_for_masking.contiguous())
+        else:
+            mask = (torch.triu(torch.ones(self.selected_pn, self.selected_pn)) == 1).transpose(0, 1)
+            mask = mask.float().masked_fill(mask == 0, float('-inf')).masked_fill(mask == 1, float(0.0)).reshape(1, 1, self.selected_pn, self.selected_pn)
+            self.register_buffer('autoregressive_attn_mask', mask)
         
         # 6. classifier head
         self.head_nm = AdaLNBeforeHead(self.C, self.D, norm_layer=norm_layer)
@@ -234,34 +236,59 @@ class AR(nn.Module):
         :param x_BLCv_wo_first_l: teacher forcing input (B, patches of self.L-self.first_l, self.Cvae)
         :return: logits BLV, V is vocab_size
         """
+        B = x_BLCv_wo_first_l.shape[0]
         x_BLCv_wo_first_l_selected = x_BLCv_wo_first_l[:, :self.selected_pn - self.first_l, :]
         bg, ed = (0, self.selected_pn)
-        B = x_BLCv_wo_first_l.shape[0]
-        with torch.amp.autocast('cuda', enabled=False):
-            label_B = torch.where(torch.rand(B, device=label_B.device) < self.cond_drop_rate, self.num_classes, label_B)
-            sos = cond_BD = self.class_emb(label_B)
-            sos = sos.unsqueeze(1).expand(B, self.first_l, -1) + self.pos_start.expand(B, self.first_l, -1)
+        if self.original_VAR:
+            with torch.cuda.amp.autocast(enabled=False):
+                label_B = torch.where(torch.rand(B, device=label_B.device) < self.cond_drop_rate, self.num_classes, label_B)
+                sos = cond_BD = self.class_emb(label_B)
+                sos = sos.unsqueeze(1).expand(B, self.first_l, -1) + self.pos_start.expand(B, self.first_l, -1)
+                
+                x_BLC = torch.cat((sos, self.word_embed(x_BLCv_wo_first_l_selected.float())), dim=1)
+                x_BLC += self.lvl_embed(self.lvl_1L[:, :ed].expand(B, -1)) + self.pos_1LC[:, :ed] # lvl: BLC;  pos: 1LC
             
-            x_BLC = torch.cat((sos, self.word_embed(x_BLCv_wo_first_l_selected.float())), dim=1)
-            x_BLC += self.lvl_embed(self.lvl_1L[:, :ed].expand(B, -1)) + self.pos_1LC[:, :ed] # lvl: BLC;  pos: 1LC
-        
-        attn_bias = self.autoregressive_attn_mask[:, :, :ed, :ed]
-        # attn_bias = self.attn_bias_for_masking[:, :, :ed, :ed]
-        cond_BD_or_gss = self.shared_ada_lin(cond_BD)
-        
-        # hack: get the dtype if mixed precision is used
-        temp = x_BLC.new_ones(8, 8)
-        main_type = torch.matmul(temp, temp).dtype
-        
-        x_BLC = x_BLC.to(dtype=main_type)
-        cond_BD_or_gss = cond_BD_or_gss.to(dtype=main_type)
-        attn_bias = attn_bias.to(dtype=main_type)
-        
-        AdaLNSelfAttn.forward
-        for i, b in enumerate(self.blocks):
-            x_BLC = b(x=x_BLC, cond_BD=cond_BD_or_gss, attn_bias=attn_bias)
-        x_BLC = self.get_logits(x_BLC.float(), cond_BD)
-        return x_BLC    # logits BLV, V is vocab_size
+            attn_bias = self.attn_bias_for_masking[:, :, :ed, :ed]
+            cond_BD_or_gss = self.shared_ada_lin(cond_BD)
+            
+            # hack: get the dtype if mixed precision is used
+            temp = x_BLC.new_ones(8, 8)
+            main_type = torch.matmul(temp, temp).dtype
+            
+            x_BLC = x_BLC.to(dtype=main_type)
+            cond_BD_or_gss = cond_BD_or_gss.to(dtype=main_type)
+            attn_bias = attn_bias.to(dtype=main_type)
+            
+            AdaLNSelfAttn.forward
+            for i, b in enumerate(self.blocks):
+                x_BLC = b(x=x_BLC, cond_BD=cond_BD_or_gss, attn_bias=attn_bias)
+            x_BLC = self.get_logits(x_BLC.float(), cond_BD)
+            return x_BLC    # logits BLV, V is vocab_size
+        else:
+            with torch.amp.autocast('cuda', enabled=False):
+                label_B = torch.where(torch.rand(B, device=label_B.device) < self.cond_drop_rate, self.num_classes, label_B)
+                sos = cond_BD = self.class_emb(label_B)
+                sos = sos.unsqueeze(1).expand(B, self.first_l, -1) + self.pos_start.expand(B, self.first_l, -1)
+                
+                x_BLC = torch.cat((sos, self.word_embed(x_BLCv_wo_first_l_selected.float())), dim=1)
+                x_BLC += self.lvl_embed(self.lvl_1L[:, :ed].expand(B, -1)) + self.pos_1LC[:, :ed] # lvl: BLC;  pos: 1LC
+            
+            attn_bias = self.autoregressive_attn_mask[:, :, :ed, :ed]
+            cond_BD_or_gss = self.shared_ada_lin(cond_BD)
+            
+            # hack: get the dtype if mixed precision is used
+            temp = x_BLC.new_ones(8, 8)
+            main_type = torch.matmul(temp, temp).dtype
+            
+            x_BLC = x_BLC.to(dtype=main_type)
+            cond_BD_or_gss = cond_BD_or_gss.to(dtype=main_type)
+            attn_bias = attn_bias.to(dtype=main_type)
+            
+            AdaLNSelfAttn.forward
+            for i, b in enumerate(self.blocks):
+                x_BLC = b(x=x_BLC, cond_BD=cond_BD_or_gss, attn_bias=attn_bias)
+            x_BLC = self.get_logits(x_BLC.float(), cond_BD)
+            return x_BLC    # logits BLV, V is vocab_size
     
     def init_weights(self, init_adaln=0.5, init_adaln_gamma=1e-5, init_head=0.02, init_std=0.02, conv_std_or_gain=0.02):
         if init_std < 0: init_std = (1 / self.C / 3) ** 0.5     # init_std < 0: automated

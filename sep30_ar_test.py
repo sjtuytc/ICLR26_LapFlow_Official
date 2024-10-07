@@ -13,21 +13,30 @@ from utils.inference_helps import *
 from torchvision.transforms import InterpolationMode, transforms
 from models.basic_var import AdaLNBeforeHead, AdaLNSelfAttn
 from models.helpers import gumbel_softmax_with_rng, sample_with_top_k_top_p_
-from models.vqvae import VQVAE
 from models import build_vae_ar
+from models import VQVAE, build_vae_var
 from tqdm import tqdm
 
 
-exp_name = f'ar_sep_30_meet_w_hao'
-selected_images = ["label_100_index_0", "label_107_index_13", "label_101_index_10"]
-selected_labels = [100, 107, 101]
+seed = 0 #@param {type:"number"}# seed
+torch.manual_seed(seed)
+random.seed(seed)
+np.random.seed(seed)
+
+load_epoch = "30"
+exp_name = f'compare_oct_7_epoch_{load_epoch}_repro'
+selected_images = ["label_100", "label_107", "label_101", "label_999", "label_873", "label_888", \
+    "label_801", "label_783", "label_767", "label_766"]
+selected_labels = []
+for image_name in selected_images:
+    label = int(image_name.split('_')[1])
+    selected_labels.append(label)
 
 setattr(torch.nn.Linear, 'reset_parameters', lambda var: None)     # disable default parameter init for faster speed
 setattr(torch.nn.LayerNorm, 'reset_parameters', lambda var: None)  # disable default parameter init for faster speed
-from models import VQVAE, build_vae_var
 
+# pretrained model depth
 MODEL_DEPTH = 30
-# TODO: =====> please specify MODEL_DEPTH <=====
 assert MODEL_DEPTH in {16, 20, 24, 30}
 
 # download checkpoint
@@ -48,49 +57,76 @@ if 'vae' not in globals() or 'var' not in globals():
         device=device, patch_nums=patch_nums,
         num_classes=1000, depth=MODEL_DEPTH, shared_aln=False,
     )
+    var.rng.manual_seed(seed)
 
-# AR ckpt loaded here!
-# TODO: change this name!
-ar_ckpt = 'exp/ar_sep_30_fix_eval_bugs_v2/ar-ckpt-ep-10.pth'
-_, ar = build_vae_ar(
-    V=4096, Cvae=32, ch=160, share_quant_resi=4,
-    device=device, patch_nums=patch_nums, select_step=4,
-    num_classes=1000, depth=16, shared_aln=False, attn_l2_norm=True,
-    flash_if_available=True, fused_if_available=True,
-    init_adaln=0.5, init_adaln_gamma=0.001, init_head=0.02, init_std=-1,
-)
+
+def load_ar_model(load_epoch="10", original_VAR=True):
+    if not original_VAR:
+        if load_epoch == "best":
+            ar_ckpt = f'exp/ar_sep_30_fix_eval_bugs_v2/ar-ckpt-best.pth'
+        else:
+            ar_ckpt = f'exp/ar_sep_30_fix_eval_bugs_v2/ar-ckpt-ep-{load_epoch}.pth'
+    else:
+        ar_ckpt = f"exp/oct_5_var_baseline/ar-ckpt-ep-{load_epoch}.pth"
+        
+    vae_local, ar = build_vae_ar(
+        V=4096, Cvae=32, ch=160, share_quant_resi=4,
+        device=device, patch_nums=patch_nums, select_step=4,
+        num_classes=1000, depth=16, shared_aln=False, attn_l2_norm=True,
+        flash_if_available=True, fused_if_available=True,
+        init_adaln=0.5, init_adaln_gamma=0.001, init_head=0.02, init_std=-1, original_VAR=original_VAR,
+    )
+    vae_local.load_state_dict(torch.load(vae_ckpt, map_location='cpu', weights_only=True), strict=True)
+    ar.rng.manual_seed(seed)
+    ar.load_state_dict(torch.load(ar_ckpt, map_location='cpu', weights_only=True)['trainer']['ar_wo_ddp'], strict=True)
+    ar.eval()
+    for p in ar.parameters(): p.requires_grad_(False)
+    return ar
+
 
 # load checkpoints
-vae.load_state_dict(torch.load(vae_ckpt, map_location='cpu', weights_only=False), strict=True)
-var.load_state_dict(torch.load(var_ckpt, map_location='cpu', weights_only=False), strict=True)
-ar.load_state_dict(torch.load(ar_ckpt, map_location='cpu', weights_only=False)['trainer']['ar_wo_ddp'], strict=True)
-vae.eval(), var.eval(), ar.eval()
+# for p in ar.parameters(): p.requires_grad_(False)
+# original_VAR = True
+# vae_local, ar = build_vae_ar(
+#     V=4096, Cvae=32, ch=160, share_quant_resi=4,
+#     device=device, patch_nums=patch_nums, select_step=4,
+#     num_classes=1000, depth=16, shared_aln=False, attn_l2_norm=True,
+#     flash_if_available=True, fused_if_available=True,
+#     init_adaln=0.5, init_adaln_gamma=0.001, init_head=0.02, init_std=-1, original_VAR=original_VAR,
+# )
+# vae_local.load_state_dict(torch.load(vae_ckpt, map_location='cpu', weights_only=True), strict=True)
+vae.load_state_dict(torch.load(vae_ckpt, map_location='cpu', weights_only=True), strict=True)
+var.load_state_dict(torch.load(var_ckpt, map_location='cpu', weights_only=True), strict=True)
+# ar = load_ar_model(load_epoch=load_epoch, original_VAR=True)
+# ar.rng.manual_seed(seed)
+# ar.load_state_dict(torch.load(ar_ckpt, map_location='cpu', weights_only=True)['trainer']['ar_wo_ddp'], strict=True)
+# ar.load_state_dict(torch.load(ar_ckpt, map_location='cpu', weights_only=False)['trainer']['ar_wo_ddp'], strict=True)
+vae.eval()
+var.eval()
+# ar.eval()
 for p in vae.parameters(): p.requires_grad_(False)
 for p in var.parameters(): p.requires_grad_(False)
-for p in ar.parameters(): p.requires_grad_(False)
+# for p in ar.parameters(): p.requires_grad_(False)
 print(f'prepare finished.')
+
+
 
 ############################# 2. Sample with classifier-free guidance
 
 # set args
-seed = 0 #@param {type:"number"}
-torch.manual_seed(seed)
+
 num_sampling_steps = 250 #@param {type:"slider", min:0, max:1000, step:1}
 cfg = 4 #@param {type:"slider", min:1, max:10, step:0.1} recommended 1.5 in test, default = 4
 class_labels = list(range(1000))  #@param {type:"raw"}
 more_smooth = False # True for more smooth output
 
-# seed
-torch.manual_seed(seed)
-random.seed(seed)
-np.random.seed(seed)
 torch.backends.cudnn.deterministic = True
 torch.backends.cudnn.benchmark = False
 
 inference = True
 # gt_feed_step = 3
 # save_path
-save_folder = os.path.join('exp', exp_name)
+save_folder = os.path.join('exp/test_results', exp_name)
 if not os.path.exists(save_folder):
     os.mkdir(save_folder)
 
@@ -105,7 +141,7 @@ def multi_scale_vqvae_reconstruction(vqvae, gt_images, label_B, save_folder, pat
     for idx, test_image in enumerate(test_images):
         result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
         image = Image.fromarray(result_image.astype('uint8'))
-        image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_index_{idx}_stage_num_{len(patch_nums)}_showname_{showname}.png"))
+        image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_bid_{idx}_stage_num_{len(patch_nums)}_showname_{showname}.png"))
     return
 
 
@@ -127,16 +163,13 @@ def single_scale_vqvae_force_recon(vqvae, gt_images, label_B, save_folder, patch
     for idx, test_image in enumerate(test_images):
         result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
         image = Image.fromarray(result_image.astype('uint8'))
-        image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_index_{idx}_showname_{showname}.png"))
+        image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_bid_{idx}_showname_{showname}.png"))
     return
 
 
-def var_original_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth, save_folder, showname):
+def var_original_reconstruction(label_B, cfg, top_k, top_p, more_smooth, save_folder, showname):
     B = len(label_B)
 
-    if g_seed is None: rng = None
-    else: var.rng.manual_seed(g_seed); rng = var.rng
-    
     if label_B is None:
         label_B = torch.multinomial(var.uniform_prob, num_samples=B, replacement=True, generator=rng).reshape(B)
     elif isinstance(label_B, int):
@@ -181,7 +214,7 @@ def var_original_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth,
             for idx, test_image in enumerate(test_images):
                 result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
                 image = Image.fromarray(result_image.astype('uint8'))
-                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_index_{idx}_showname_{showname}.png"))
+                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_bid_{idx}_showname_{showname}.png"))
     
         if si != var.num_stages_minus_1:   # prepare for next stage
             next_token_map = next_token_map.view(B, var.Cvae, -1).transpose(1, 2)
@@ -208,7 +241,7 @@ def get_patch_index_to_si(patch_nums):
     return patch_index_to_si
 
 
-def prepare_ar_for_shotcut_generation(label_B, select_step, patch_nums):
+def prepare_ar_for_shotcut_generation(ar, label_B, select_step, patch_nums, original_var=False, use_attn_bias=True):
     B = len(label_B)
     
     if label_B is None:
@@ -219,58 +252,90 @@ def prepare_ar_for_shotcut_generation(label_B, select_step, patch_nums):
     sos = cond_BD = ar.class_emb(torch.cat((label_B, torch.full_like(label_B, fill_value=ar.num_classes)), dim=0))
     lvl_pos = ar.lvl_embed(ar.lvl_1L) + ar.pos_1LC
     next_token_map = sos.unsqueeze(1).expand(2 * B, ar.first_l, -1) + ar.pos_start.expand(2 * B, ar.first_l, -1) + lvl_pos[:, :ar.first_l]
-
     # for b in ar.blocks: b.attn.kv_caching(True)
-    result_idx_Bl = []
+    if not original_var:
+        result_idx_Bl = []
+        patch_index_to_si = get_patch_index_to_si(patch_nums)
+        for patch_index in range(ar.selected_pn):   # si: i-th segment
+            si = patch_index_to_si[patch_index]
+            ratio = si / ar.num_stages_minus_1
+            cond_BD_or_gss = ar.shared_ada_lin(cond_BD)
+            x = next_token_map
+            attn_bias = ar.autoregressive_attn_mask[:, :, patch_index: patch_index+1, patch_index:patch_index+1]
+            attn_bias = attn_bias.repeat(x.shape[0], ar.num_heads, 1, 1)
+            AdaLNSelfAttn.forward
+            if not use_attn_bias:
+                attn_bias = None
+            for b in ar.blocks:
+                x = b(x=x, cond_BD=cond_BD_or_gss, attn_bias=attn_bias)
+            
+            logits_BlV = ar.get_logits(x, cond_BD)
+            # the classifier-free guidance
+            t = cfg * ratio
+            logits_BlV = (1+t) * logits_BlV[:B] - t * logits_BlV[B:]
+            idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
+            result_idx_Bl.append(idx_Bl)
+            x_BLCv = ar.idxBl_to_ar_input(idx_Bl)
+            word_embed = ar.word_embed(x_BLCv.float())
+            lvl_embed = ar.lvl_embed(ar.lvl_1L[:, patch_index].expand(B, -1))
+            pos_embed = ar.pos_1LC[:, patch_index]
+            next_token_map = word_embed + lvl_embed + pos_embed
+            next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
     
-    patch_index_to_si = get_patch_index_to_si(patch_nums)
-    
-    for patch_index in range(ar.selected_pn):   # si: i-th segment
-        si = patch_index_to_si[patch_index]
-        ratio = si / ar.num_stages_minus_1
-        cond_BD_or_gss = ar.shared_ada_lin(cond_BD)
-        x = next_token_map
-        attn_bias = ar.autoregressive_attn_mask[:, :, patch_index: patch_index+1, patch_index:patch_index+1]
-        attn_bias = attn_bias.repeat(x.shape[0], ar.num_heads, 1, 1)
-        AdaLNSelfAttn.forward
-        for b in ar.blocks:
-            x = b(x=x, cond_BD=cond_BD_or_gss, attn_bias=attn_bias)
+        # re-organize the idx_Bl
+        idx_BPl = []
+        for patch_index in range(ar.selected_pn):   # si: i-th segment
+            cur_si = patch_index_to_si[patch_index]
+            if cur_si > len(idx_BPl) - 1:
+                idx_BPl.append([])
+            idx_BPl[cur_si].append(result_idx_Bl[patch_index])
+        idx_BPl = [torch.stack(ele, dim=1).contiguous() for ele in idx_BPl]
+    else:
+        last_patch_num = ar.patch_nums[-1]
+        f_hat = sos.new_zeros(B, ar.Cvae, last_patch_num, last_patch_num)
+        cur_L = 0
+        idx_BPl = []
+        for si, pn in enumerate(ar.patch_nums[:ar.select_step]):   # si: i-th segment
+            ratio = si / ar.num_stages_minus_1
+            # last_L = cur_L
+            cur_L += pn*pn
+            # assert self.attn_bias_for_masking[:, :, last_L:cur_L, :cur_L].sum() == 0, f'AR with {(self.attn_bias_for_masking[:, :, last_L:cur_L, :cur_L] != 0).sum()} / {self.attn_bias_for_masking[:, :, last_L:cur_L, :cur_L].numel()} mask item'
+            cond_BD_or_gss = ar.shared_ada_lin(cond_BD)
+            x = next_token_map
+            AdaLNSelfAttn.forward
+            for b in ar.blocks:
+                x = b(x=x, cond_BD=cond_BD_or_gss, attn_bias=None)
+            
+            logits_BlV = ar.get_logits(x, cond_BD)
+            # the classifier-free guidance
+            t = cfg * ratio
+            logits_BlV = (1+t) * logits_BlV[:B] - t * logits_BlV[B:]
+            idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
+            idx_BPl.append(idx_Bl)
+            if not more_smooth: # this is the default case
+                h_BChw = ar.vae_quant_proxy[0].embedding(idx_Bl)   # B, l, Cvae
+            else:   # not used when evaluating FID/IS/Precision/Recall
+                gum_t = max(0.27 * (1 - ratio * 0.95), 0.005)   # refer to mask-git
+                h_BChw = gumbel_softmax_with_rng(logits_BlV.mul(1 + ratio), tau=gum_t, hard=False, dim=-1, rng=rng) @ ar.vae_quant_proxy[0].embedding.weight.unsqueeze(0)
+
+            h_BChw = h_BChw.transpose_(1, 2).reshape(B, ar.Cvae, pn, pn)
+            f_hat, next_token_map = ar.vae_quant_proxy[0].get_next_autoregressive_input(si, len(ar.patch_nums), f_hat, h_BChw)
         
-        logits_BlV = ar.get_logits(x, cond_BD)
-        # the classifier-free guidance
-        t = cfg * ratio
-        logits_BlV = (1+t) * logits_BlV[:B] - t * logits_BlV[B:]
-        idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
-        result_idx_Bl.append(idx_Bl)
-        x_BLCv = ar.idxBl_to_ar_input(idx_Bl)
-        word_embed = ar.word_embed(x_BLCv.float())
-        lvl_embed = ar.lvl_embed(ar.lvl_1L[:, patch_index].expand(B, -1))
-        pos_embed = ar.pos_1LC[:, patch_index]
-        next_token_map = word_embed + lvl_embed + pos_embed
-        next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
-    
-    # re-organize the idx_Bl
-    idx_BPl = []
-    for patch_index in range(ar.selected_pn):   # si: i-th segment
-        cur_si = patch_index_to_si[patch_index]
-        if cur_si > len(idx_BPl) - 1:
-            idx_BPl.append([])
-        idx_BPl[cur_si].append(result_idx_Bl[patch_index])
-    idx_BPl = [torch.stack(ele, dim=1).contiguous() for ele in idx_BPl]
+            if si != ar.num_stages_minus_1:   # prepare for next stage
+                next_token_map = next_token_map.view(B, ar.Cvae, -1).transpose(1, 2)
+                next_token_map = ar.word_embed(next_token_map) + lvl_pos[:, cur_L:cur_L + ar.patch_nums[si+1] ** 2]
+                next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
     # for b in ar.blocks: b.attn.kv_caching(False)
-    # gt_idx_Bl = ar.vae_proxy[0].img_to_idxBl(gt_images.float())
     return idx_BPl
 
 
-def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth, gt_idx_Bl_selected, save_folder=None, showname=None):
+def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, gt_idx_Bl_selected, save_folder=None, showname=None):
     sos = var.class_emb(label_B).unsqueeze(1)
     x_BLCv_wo_first_l_selected = var.vae_quant_proxy[0].idxBl_to_var_input_given_layers(gt_idx_Bl_selected)
     gt_token_map_full = torch.cat((sos, var.word_embed(x_BLCv_wo_first_l_selected.float())), dim=1)
 
     B = len(label_B)
-    if g_seed is None: rng = None
-    else: var.rng.manual_seed(g_seed); rng = var.rng
-    
+        
     if label_B is None:
         label_B = torch.multinomial(var.uniform_prob, num_samples=B, replacement=True, generator=rng).reshape(B)
     elif isinstance(label_B, int):
@@ -316,7 +381,7 @@ def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth,
             for idx, test_image in enumerate(test_images):
                 result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
                 image = Image.fromarray(result_image.astype('uint8'))
-                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_index_{idx}_showname_{showname}.png"))
+                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_bid_{idx}_showname_{showname}.png"))
     
         # debug by Zelin, propagate features
         if si < len(gt_idx_Bl_selected) - 1:
@@ -335,15 +400,13 @@ def var_shortcut_reconstruction(label_B, cfg, top_k, top_p, g_seed, more_smooth,
     return var.vae_proxy[0].fhat_to_img(f_hat).add_(1).mul_(0.5)   # de-normalize, from [-1, 1] to [0, 1]
 
 
-def ar_augmented_generation(label_B, cfg, top_k, top_p, g_seed, more_smooth, gt_idx_Bl_selected, 
+def ar_augmented_generation(label_B, cfg, top_k, top_p, more_smooth, gt_idx_Bl_selected, 
                                 x_BLCv_wo_first_l_selected, save_folder=None, showname=None):
     sos = var.class_emb(label_B).unsqueeze(1)
     gt_token_map_full = torch.cat((sos, var.word_embed(x_BLCv_wo_first_l_selected.float())), dim=1)
     
     B = len(label_B)
-    if g_seed is None: rng = None
-    else: var.rng.manual_seed(g_seed); rng = var.rng
-    
+
     if label_B is None:
         label_B = torch.multinomial(var.uniform_prob, num_samples=B, replacement=True, generator=rng).reshape(B)
     elif isinstance(label_B, int):
@@ -389,7 +452,7 @@ def ar_augmented_generation(label_B, cfg, top_k, top_p, g_seed, more_smooth, gt_
             for idx, test_image in enumerate(test_images):
                 result_image = np.transpose(test_image.cpu().numpy() * 255, (1, 2, 0))
                 image = Image.fromarray(result_image.astype('uint8'))
-                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_index_{idx}_showname_{showname}.png"))
+                image.save(os.path.join(save_folder, f"label_{label_B[idx].item()}_bid_{idx}_showname_{showname}.png"))
     
         # debug by Zelin, propagate features
         if si < len(gt_idx_Bl_selected) - 1:
@@ -410,32 +473,37 @@ def ar_augmented_generation(label_B, cfg, top_k, top_p, g_seed, more_smooth, gt_
 
 if inference:
     # Loop through each class and sample 50 images
-    load_B = 50
     top_k = 900  # default 900
     top_p = 0.95  # default 0.95
     rng = torch.Generator(device=device)
     with torch.inference_mode():
         with torch.autocast('cuda', enabled=True, dtype=torch.float16, cache_enabled=True):
-            original_images, original_labels, gt_images, label_B = load_images("exp/sample_gt_imagenet", load_B, selected_labels)
+            original_images, _, gt_images, label_B = load_images("exp/sample_gt_imagenet", selected_labels)
             gt_images, label_B = gt_images.float().to(device), label_B.to(device)
             # multi_scale_vqvae_reconstruction(vae, gt_images, label_B, save_folder, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), showname="Multi-scale VQVAE")
             # single_scale_vqvae_force_recon(vae, gt_images, label_B, save_folder, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), showname="Single")
-            var_original_reconstruction(label_B, cfg, top_k, top_p, seed, more_smooth, save_folder, showname="VAR")
+            # var_original_reconstruction(label_B, cfg, top_k, top_p, more_smooth, save_folder, showname="VAR")
 
-            # short cut generation: gt + pure VAR
-            gt_idx_Bl_selected = prepare_gt_feed_for_shotcut_generation(gt_images, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16))
-            var_shortcut_reconstruction(label_B, cfg, top_k, top_p, seed, more_smooth, gt_idx_Bl_selected, save_folder=save_folder, showname="GT+VAR")
+            # # short cut generation: gt + pure VAR
+            # gt_idx_Bl_selected = prepare_gt_feed_for_shotcut_generation(gt_images, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16))
+            # var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, gt_idx_Bl_selected, save_folder=save_folder, showname="GT+VAR")
             
-            # short cut generation: AR + VAR
-            idx_BPl = prepare_ar_for_shotcut_generation(label_B, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16))
-            var_shortcut_reconstruction(label_B, cfg, top_k, top_p, seed, more_smooth, idx_BPl, save_folder=save_folder, showname="AR+VAR")
+            # AR (mini) + VAR
+            ar = load_ar_model(load_epoch=load_epoch, original_VAR=True)
+            idx_BPl = prepare_ar_for_shotcut_generation(ar, label_B, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), original_var=True)
+            var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, idx_BPl, save_folder=save_folder, showname="VAR(mini)+VAR")
+            
+            # # short cut generation: AR + VAR
+            ar = load_ar_model(load_epoch=load_epoch, original_VAR=False)
+            idx_BPl = prepare_ar_for_shotcut_generation(ar, label_B, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), original_var=False)
+            var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, idx_BPl, save_folder=save_folder, showname="AR+VAR")
             print("Inference finished.")
 
     # save gt
     file_path = ""
     for b_id in range(len(label_B)):
         image = Image.fromarray(original_images[b_id])
-        file_path = os.path.join(save_folder, f"label_{label_B[b_id].item()}_index_{b_id}_showname_gt.png")
+        file_path = os.path.join(save_folder, f"label_{label_B[b_id].item()}_bid_{b_id}_showname_gt_sample.png")
         image.save(file_path)
     print("Inference finished.")
 
@@ -453,6 +521,6 @@ for filter_name in selected_images:
     all_img_sequences.append(one_seq_image_paths)
     all_label_sequences.append(one_seq_labels)
 
-output_image_path = os.path.join(save_folder, exp_name + "_combined_output.png")
+output_image_path = os.path.join(save_folder, f"{exp_name}_ar_epoch_{load_epoch}_combined_output.png")
 merge_images_sequences_with_labels(all_img_sequences, all_label_sequences, output_image_path, font_size=30)
-import pdb; pdb.set_trace()
+print("Program finished!")

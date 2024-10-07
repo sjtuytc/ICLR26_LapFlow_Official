@@ -87,7 +87,8 @@ def merge_images_sequences_with_labels(image_sequences, labels_sequences, output
     print(f"Image saved to {output_path}")
 
 
-def load_images(folder_path, B, selected_labels, final_reso=256, mid_reso=1.125):
+def load_images(folder_path, selected_labels, final_reso=256, mid_reso=1.125):
+    # load sample images acording to selected labels
     image_paths = sorted(os.listdir(folder_path))
     original_images, original_labels, images, labels = [], [], [], []
     mid_reso = round(mid_reso * final_reso)
@@ -98,19 +99,19 @@ def load_images(folder_path, B, selected_labels, final_reso=256, mid_reso=1.125)
         normalize_01_into_pm1,
     ]
     val_aug = transforms.Compose(one_transform)
-    for index in range(B):
-        image_path = image_paths[index]
-        parts = image_path.split('_')
-        label_id = int(parts[0].replace('label', ''))
-        if label_id not in selected_labels:
-            continue
-        original_labels.append(label_id)
-        image = Image.open(os.path.join(folder_path, image_path))
-        image = np.array(image)
-        original_images.append(image)
-        image = val_aug(image)
-        images.append(image)
-        labels.append(label_id)
+    for one_label in selected_labels:
+        for image_path in image_paths:
+            parts = image_path.split('_')
+            label_id = int(parts[0].replace('label', ''))
+            if label_id == one_label:
+                original_labels.append(label_id)
+                image = Image.open(os.path.join(folder_path, image_path))
+                image = np.array(image)
+                original_images.append(image)
+                image = val_aug(image)
+                images.append(image)
+                labels.append(label_id)
+                break
     images = torch.stack(images)
     labels = torch.tensor(labels)
     return original_images, original_labels, images, labels

@@ -393,3 +393,5 @@ class ARTrainer(object):
                     err = f'[VAR.load_state_dict] config mismatch:  this.{k}={v} (ckpt.{k}={config.get(k, None)})'
                     if strict: raise AttributeError(err)
                     else: print(err)
+
+

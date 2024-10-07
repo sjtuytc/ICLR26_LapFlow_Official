@@ -51,6 +51,7 @@ def build_vae_ar(
     num_classes=1000, depth=16, shared_aln=False, attn_l2_norm=True,
     flash_if_available=True, fused_if_available=True,
     init_adaln=0.5, init_adaln_gamma=1e-5, init_head=0.02, init_std=-1,    # init_std < 0: automated
+    original_VAR=True,
 ) -> Tuple[VQVAE, VAR]:
     heads = depth
     width = depth * 64
@@ -68,8 +69,8 @@ def build_vae_ar(
         norm_eps=1e-6, shared_aln=shared_aln, cond_drop_rate=0.1,
         attn_l2_norm=attn_l2_norm, select_step=select_step,
         patch_nums=patch_nums,
-        flash_if_available=flash_if_available, fused_if_available=fused_if_available,
+        flash_if_available=flash_if_available, fused_if_available=fused_if_available, original_VAR=original_VAR,
     ).to(device)
-    var_wo_ddp.init_weights(init_adaln=init_adaln, init_adaln_gamma=init_adaln_gamma, init_head=init_head, init_std=init_std)
+    # var_wo_ddp.init_weights(init_adaln=init_adaln, init_adaln_gamma=init_adaln_gamma, init_head=init_head, init_std=init_std)
     
     return vae_local, var_wo_ddp
