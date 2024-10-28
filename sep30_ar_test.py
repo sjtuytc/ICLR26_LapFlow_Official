@@ -18,13 +18,13 @@ from models import VQVAE, build_vae_var
 from tqdm import tqdm
 
 
-seed = 0 #@param {type:"number"}# seed
+seed = 1 #@param {type:"number"}# seed
 torch.manual_seed(seed)
 random.seed(seed)
 np.random.seed(seed)
 
-load_epoch = "30"
-exp_name = f'compare_oct_7_epoch_{load_epoch}_repro'
+load_epoch = "180"
+exp_name = f'compare_oct_14_epoch_{load_epoch}'
 selected_images = ["label_100", "label_107", "label_101", "label_999", "label_873", "label_888", \
     "label_801", "label_783", "label_767", "label_766"]
 selected_labels = []
@@ -84,32 +84,13 @@ def load_ar_model(load_epoch="10", original_VAR=True):
     return ar
 
 
-# load checkpoints
-# for p in ar.parameters(): p.requires_grad_(False)
-# original_VAR = True
-# vae_local, ar = build_vae_ar(
-#     V=4096, Cvae=32, ch=160, share_quant_resi=4,
-#     device=device, patch_nums=patch_nums, select_step=4,
-#     num_classes=1000, depth=16, shared_aln=False, attn_l2_norm=True,
-#     flash_if_available=True, fused_if_available=True,
-#     init_adaln=0.5, init_adaln_gamma=0.001, init_head=0.02, init_std=-1, original_VAR=original_VAR,
-# )
-# vae_local.load_state_dict(torch.load(vae_ckpt, map_location='cpu', weights_only=True), strict=True)
 vae.load_state_dict(torch.load(vae_ckpt, map_location='cpu', weights_only=True), strict=True)
 var.load_state_dict(torch.load(var_ckpt, map_location='cpu', weights_only=True), strict=True)
-# ar = load_ar_model(load_epoch=load_epoch, original_VAR=True)
-# ar.rng.manual_seed(seed)
-# ar.load_state_dict(torch.load(ar_ckpt, map_location='cpu', weights_only=True)['trainer']['ar_wo_ddp'], strict=True)
-# ar.load_state_dict(torch.load(ar_ckpt, map_location='cpu', weights_only=False)['trainer']['ar_wo_ddp'], strict=True)
 vae.eval()
 var.eval()
-# ar.eval()
 for p in vae.parameters(): p.requires_grad_(False)
 for p in var.parameters(): p.requires_grad_(False)
-# for p in ar.parameters(): p.requires_grad_(False)
 print(f'prepare finished.')
-
-
 
 ############################# 2. Sample with classifier-free guidance
 
@@ -124,7 +105,6 @@ torch.backends.cudnn.deterministic = True
 torch.backends.cudnn.benchmark = False
 
 inference = True
-# gt_feed_step = 3
 # save_path
 save_folder = os.path.join('exp/test_results', exp_name)
 if not os.path.exists(save_folder):
@@ -241,7 +221,7 @@ def get_patch_index_to_si(patch_nums):
     return patch_index_to_si
 
 
-def prepare_ar_for_shotcut_generation(ar, label_B, select_step, patch_nums, original_var=False, use_attn_bias=True):
+def prepare_ar_for_shotcut_generation(ar, label_B, select_step, patch_nums, original_var=False, use_attn_bias=False):
     B = len(label_B)
     
     if label_B is None:
@@ -252,17 +232,19 @@ def prepare_ar_for_shotcut_generation(ar, label_B, select_step, patch_nums, orig
     sos = cond_BD = ar.class_emb(torch.cat((label_B, torch.full_like(label_B, fill_value=ar.num_classes)), dim=0))
     lvl_pos = ar.lvl_embed(ar.lvl_1L) + ar.pos_1LC
     next_token_map = sos.unsqueeze(1).expand(2 * B, ar.first_l, -1) + ar.pos_start.expand(2 * B, ar.first_l, -1) + lvl_pos[:, :ar.first_l]
+    next_token_map = next_token_map.contiguous()
     # for b in ar.blocks: b.attn.kv_caching(True)
     if not original_var:
         result_idx_Bl = []
         patch_index_to_si = get_patch_index_to_si(patch_nums)
+        for b in ar.blocks: b.attn.kv_caching(True)
         for patch_index in range(ar.selected_pn):   # si: i-th segment
             si = patch_index_to_si[patch_index]
             ratio = si / ar.num_stages_minus_1
             cond_BD_or_gss = ar.shared_ada_lin(cond_BD)
-            x = next_token_map
+            x = next_token_map.contiguous()
             attn_bias = ar.autoregressive_attn_mask[:, :, patch_index: patch_index+1, patch_index:patch_index+1]
-            attn_bias = attn_bias.repeat(x.shape[0], ar.num_heads, 1, 1)
+            attn_bias = attn_bias.repeat(x.shape[0], ar.num_heads, 1, 1).contiguous()
             AdaLNSelfAttn.forward
             if not use_attn_bias:
                 attn_bias = None
@@ -290,11 +272,13 @@ def prepare_ar_for_shotcut_generation(ar, label_B, select_step, patch_nums, orig
                 idx_BPl.append([])
             idx_BPl[cur_si].append(result_idx_Bl[patch_index])
         idx_BPl = [torch.stack(ele, dim=1).contiguous() for ele in idx_BPl]
-    else:
+        for b in ar.blocks: b.attn.kv_caching(False)
+    else:  # original VAR
         last_patch_num = ar.patch_nums[-1]
         f_hat = sos.new_zeros(B, ar.Cvae, last_patch_num, last_patch_num)
         cur_L = 0
         idx_BPl = []
+        for b in ar.blocks: b.attn.kv_caching(True)
         for si, pn in enumerate(ar.patch_nums[:ar.select_step]):   # si: i-th segment
             ratio = si / ar.num_stages_minus_1
             # last_L = cur_L
@@ -325,7 +309,7 @@ def prepare_ar_for_shotcut_generation(ar, label_B, select_step, patch_nums, orig
                 next_token_map = next_token_map.view(B, ar.Cvae, -1).transpose(1, 2)
                 next_token_map = ar.word_embed(next_token_map) + lvl_pos[:, cur_L:cur_L + ar.patch_nums[si+1] ** 2]
                 next_token_map = next_token_map.repeat(2, 1, 1)   # double the batch sizes due to CFG
-    # for b in ar.blocks: b.attn.kv_caching(False)
+        for b in ar.blocks: b.attn.kv_caching(False)
     return idx_BPl
 
 
@@ -488,22 +472,22 @@ if inference:
             # gt_idx_Bl_selected = prepare_gt_feed_for_shotcut_generation(gt_images, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16))
             # var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, gt_idx_Bl_selected, save_folder=save_folder, showname="GT+VAR")
             
-            # AR (mini) + VAR
+            # VAR (mini) + VAR
             ar = load_ar_model(load_epoch=load_epoch, original_VAR=True)
             idx_BPl = prepare_ar_for_shotcut_generation(ar, label_B, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), original_var=True)
             var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, idx_BPl, save_folder=save_folder, showname="VAR(mini)+VAR")
             
-            # # short cut generation: AR + VAR
-            ar = load_ar_model(load_epoch=load_epoch, original_VAR=False)
-            idx_BPl = prepare_ar_for_shotcut_generation(ar, label_B, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), original_var=False)
-            var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, idx_BPl, save_folder=save_folder, showname="AR+VAR")
+            # # AR + VAR
+            # ar = load_ar_model(load_epoch=load_epoch, original_VAR=False)
+            # idx_BPl = prepare_ar_for_shotcut_generation(ar, label_B, select_step=4, patch_nums=(1, 2, 3, 4, 5, 6, 8, 10, 13, 16), original_var=False)
+            # var_shortcut_reconstruction(label_B, cfg, top_k, top_p, more_smooth, idx_BPl, save_folder=save_folder, showname="AR+VAR")
             print("Inference finished.")
 
     # save gt
     file_path = ""
     for b_id in range(len(label_B)):
         image = Image.fromarray(original_images[b_id])
-        file_path = os.path.join(save_folder, f"label_{label_B[b_id].item()}_bid_{b_id}_showname_gt_sample.png")
+        file_path = os.path.join(save_folder, f"label_{label_B[b_id].item()}_bid_{b_id}_showname_GTSample.png")
         image.save(file_path)
     print("Inference finished.")
 
