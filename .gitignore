@@ -27,3 +27,6 @@ data/
 
 externals
 externals/*
+
+*.pt
+
