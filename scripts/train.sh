@@ -13,5 +13,12 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 torchrun --nproc_per_node=6 train.py --dept
 # debug command
 python train.py --depth=16 --bs=8 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data_path=data/imagenet
 
-# cd into DiT
-CUDA_VISIBLE_DEVICES=2,3,4,5 torchrun --nnodes=1 --nproc_per_node=4 train.py --model DiT-B/4 --data-path ../data/imagenet/train --global-batch-size 512
+##########################################################################################
+# DIT Commands
+##########################################################################################
+
+
+# cd into DiT, train
+CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 torchrun --nnodes=1 --nproc_per_node=6 train.py --model DiT-B/4 --data-path ../data/imagenet-100/train --global-batch-size 768 --ckpt-every 5000 --num-classes 100
+# debug
+CUDA_VISIBLE_DEVICES=1 python train.py --single-card --model DiT-B/4 --data-path ../data/imagenet-100/train --global-batch-size 12 --ckpt-every 5000

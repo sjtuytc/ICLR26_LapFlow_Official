@@ -1,11 +1,12 @@
+import os
 import torch
 from torchvision.utils import save_image
 from diffusion import create_diffusion
 from diffusers.models import AutoencoderKL
 from download import find_model
-from models import DiT_XL_2
+from models import DiT_XL_2, DiT_B_4
 from PIL import Image
-from IPython.display import display
+
 torch.set_grad_enabled(False)
 device = "cuda" if torch.cuda.is_available() else "cpu"
 if device == "cpu":
@@ -14,9 +15,17 @@ if device == "cpu":
 image_size = 256 #@param [256, 512]
 vae_model = "stabilityai/sd-vae-ft-ema" #@param ["stabilityai/sd-vae-ft-mse", "stabilityai/sd-vae-ft-ema"]
 latent_size = int(image_size) // 8
-# Load model:
-model = DiT_XL_2(input_size=latent_size).to(device)
-state_dict = find_model(f"DiT-XL-2-{image_size}x{image_size}.pt")
+
+result_folder_root = "results/003-DiT-B-4/"
+epoch = '0110000'
+model_path = os.path.join(result_folder_root, f"checkpoints/{epoch}.pt") # old one  "DiT-XL-2-{image_size}x{image_size}.pt"
+# model_path = os.path.join(result_folder_root, "checkpoints/0090000.pt") # old one  "DiT-XL-2-{image_size}x{image_size}.pt"
+model_name = DiT_B_4 # DiT_XL_2
+image_save_folder = os.path.join(result_folder_root, "samples")
+os.makedirs(image_save_folder, exist_ok=True)
+
+model = model_name(input_size=latent_size).to(device)
+state_dict = find_model(model_path)
 model.load_state_dict(state_dict)
 model.eval() # important!
 vae = AutoencoderKL.from_pretrained(vae_model).to(device)
@@ -26,8 +35,9 @@ seed = 5 #@param {type:"number"}
 torch.manual_seed(seed)
 num_sampling_steps = 250 #@param {type:"slider", min:0, max:1000, step:1}
 cfg_scale = 4 # @param {type:"slider", min:1, max:10, step:0.1}
-class_labels = 207, 360, 387, 974, 88, 979, 417, 279 #@param {type:"raw"}
+class_labels = 0, 4, 5, 59, 71, 24, 88, 28 #207, 360, 387, 974, 88, 979, 417, 279 #@param {type:"raw"}
 samples_per_row = 4 # @param {type:"number"}
+num_classes = 1000
 
 # Create diffusion object:
 diffusion = create_diffusion(str(num_sampling_steps))
@@ -39,7 +49,7 @@ y = torch.tensor(class_labels, device=device)
 
 # Setup classifier-free guidance:
 z = torch.cat([z, z], 0)
-y_null = torch.tensor([1000] * n, device=device)
+y_null = torch.tensor([num_classes] * n, device=device)
 y = torch.cat([y, y_null], 0)
 model_kwargs = dict(y=y, cfg_scale=cfg_scale)
 
@@ -52,7 +62,7 @@ samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
 samples = vae.decode(samples / 0.18215).sample
 
 # Save and display images:
-save_image(samples, "sample.png", nrow=int(samples_per_row), 
+save_image(samples, os.path.join(image_save_folder, f"epoch_{epoch}.png"), nrow=int(samples_per_row), 
            normalize=True, value_range=(-1, 1))
 # samples = Image.open("sample.png")
 # display(samples)

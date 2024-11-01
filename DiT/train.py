@@ -114,27 +114,34 @@ def main(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup DDP:
-    dist.init_process_group("nccl")
-    assert args.global_batch_size % dist.get_world_size() == 0, f"Batch size must be divisible by world size."
-    rank = dist.get_rank()
-    device = rank % torch.cuda.device_count()
-    seed = args.global_seed * dist.get_world_size() + rank
-    torch.manual_seed(seed)
-    torch.cuda.set_device(device)
-    print(f"Starting rank={rank}, seed={seed}, world_size={dist.get_world_size()}.")
+    if not args.single_card:
+        dist.init_process_group("nccl")
+        assert args.global_batch_size % dist.get_world_size() == 0, f"Batch size must be divisible by world size."
+        rank = dist.get_rank()
+        device = rank % torch.cuda.device_count()
+        seed = args.global_seed * dist.get_world_size() + rank
+        torch.manual_seed(seed)
+        torch.cuda.set_device(device)
+        print(f"Starting rank={rank}, seed={seed}, world_size={dist.get_world_size()}.")
+    else:
+        device = "cuda"
 
     # Setup an experiment folder:
-    if rank == 0:
-        os.makedirs(args.results_dir, exist_ok=True)  # Make results folder (holds all experiment subfolders)
-        experiment_index = len(glob(f"{args.results_dir}/*"))
-        model_string_name = args.model.replace("/", "-")  # e.g., DiT-XL/2 --> DiT-XL-2 (for naming folders)
-        experiment_dir = f"{args.results_dir}/{experiment_index:03d}-{model_string_name}"  # Create an experiment folder
-        checkpoint_dir = f"{experiment_dir}/checkpoints"  # Stores saved model checkpoints
-        os.makedirs(checkpoint_dir, exist_ok=True)
-        logger = create_logger(experiment_dir)
-        logger.info(f"Experiment directory created at {experiment_dir}")
+    if not args.single_card:
+        if rank == 0:
+            os.makedirs(args.results_dir, exist_ok=True)  # Make results folder (holds all experiment subfolders)
+            experiment_index = len(glob(f"{args.results_dir}/*"))
+            model_string_name = args.model.replace("/", "-")  # e.g., DiT-XL/2 --> DiT-XL-2 (for naming folders)
+            experiment_dir = f"{args.results_dir}/{experiment_index:03d}-{model_string_name}"  # Create an experiment folder
+            checkpoint_dir = f"{experiment_dir}/checkpoints"  # Stores saved model checkpoints
+            os.makedirs(checkpoint_dir, exist_ok=True)
+            logger = create_logger(experiment_dir)
+            logger.info(f"Experiment directory created at {experiment_dir}")
+        else:
+            logger = create_logger(None)
     else:
-        logger = create_logger(None)
+        logger = logging.getLogger("dummy_logger")
+        logger.info = print
 
     # Create model:
     assert args.image_size % 8 == 0, "Image size must be divisible by 8 (for the VAE encoder)."
@@ -146,7 +153,10 @@ def main(args):
     # Note that parameter initialization is done within the DiT constructor
     ema = deepcopy(model).to(device)  # Create an EMA of the model for use after training
     requires_grad(ema, False)
-    model = DDP(model.to(device), device_ids=[rank])
+    if not args.single_card:
+        model = DDP(model.to(device), device_ids=[rank])
+    else:
+        model = model.to(device)
     diffusion = create_diffusion(timestep_respacing="")  # default: 1000 steps, linear noise schedule
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
@@ -230,7 +240,7 @@ def main(args):
                 start_time = time()
 
             # Save DiT checkpoint:
-            if train_steps % args.ckpt_every == 0 or train_steps > 0:
+            if train_steps % args.ckpt_every == 0:
                 if rank == 0:
                     checkpoint = {
                         "model": model.module.state_dict(),
@@ -265,5 +275,6 @@ if __name__ == "__main__":
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--log-every", type=int, default=100)
     parser.add_argument("--ckpt-every", type=int, default=50_000)
+    parser.add_argument("--single-card", action="store_true", help="Run on a single GPU")
     args = parser.parse_args()
     main(args)
