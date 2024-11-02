@@ -16,6 +16,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from torchvision.datasets import ImageFolder
+from torchvision.utils import make_grid
 from torchvision import transforms
 import numpy as np
 from collections import OrderedDict
@@ -184,16 +185,17 @@ def main(args):
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
     
-    # Choose parameters for logging image samples
-    sample_class_labels = [2, 4, 8, 16, 32, 64]
-    sample_n = len(sample_class_labels)
-    sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
-    sample_y = torch.tensor(sample_class_labels, device=device)
-    # Setup classifier-free guidance:
-    sample_z = torch.cat([sample_z, sample_z], 0)
-    y_null = torch.tensor([1000] * sample_n, device=device)
-    sample_y = torch.cat([sample_y, y_null], 0)
-    sample_model_kwargs = dict(y=sample_y)
+    if rank == 0:
+        # Choose parameters for logging image samples
+        sample_class_labels = [2, 4, 8, 16, 32, 64]
+        sample_n = len(sample_class_labels)
+        sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
+        sample_y = torch.tensor(sample_class_labels, device=device)
+        # Setup classifier-free guidance:
+        sample_z = torch.cat([sample_z, sample_z], 0)
+        y_null = torch.tensor([1000] * sample_n, device=device)
+        sample_y = torch.cat([sample_y, y_null], 0)
+        sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
 
     # Setup optimizer (we used default Adam betas=(0.9, 0.999) and a constant learning rate of 1e-4 in our paper):
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0)
@@ -252,8 +254,8 @@ def main(args):
             model_kwargs = dict(y=y)
             loss_dict = diffusion.training_losses(model, x, t, model_kwargs)
             loss = loss_dict["loss"].mean()
-            mse_loss = loss_dict.get("mse", 0)
-            vb_loss = loss_dict.get("vb", 0)
+            mse_loss = loss_dict.get("mse", torch.zeros(1)).mean()
+            vb_loss = loss_dict.get("vb", torch.zeros(1)).mean()
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -282,6 +284,7 @@ def main(args):
                 avg_vb = torch.tensor(running_vb / log_steps, device=device)
                 dist.all_reduce(avg_vb, op=dist.ReduceOp.SUM)
                 avg_vb = avg_vb.item() / dist.get_world_size()
+
                 logger.info(f"(step={train_steps:07d}) Train Loss: {avg_loss:.4f}, MSE Loss: {avg_mse:.4f}, VB Loss: {avg_vb:.4f}, Train Steps/Sec: {steps_per_sec:.2f}")
                 # Reset monitoring variables:
                 running_loss = 0
@@ -289,22 +292,29 @@ def main(args):
                 running_vb = 0
                 log_steps = 0
                 start_time = time()
-                step_log = {
-                    'steps_per_sec': steps_per_sec,
-                    'train_loss': avg_loss,
-                    'mse_loss': avg_mse,
-                    'vb_loss': avg_vb,
-                    'epoch': epoch
-                }
+                if rank == 0:
+                    step_log = {
+                        'steps_per_sec': steps_per_sec,
+                        'train_loss': avg_loss,
+                        'mse_loss': avg_mse,
+                        'vb_loss': avg_vb,
+                        'epoch': epoch
+                    }
             
             # Log Image samples
             if train_steps % args.sample_every == 0:
-                # Sample images:
-                samples = diffusion.p_sample_loop(
-                    ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
-                samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
-                samples = vae.decode(samples / 0.18215).sample
-                step_log['samples'] = samples
+                if rank == 0:
+                    # Sample images:
+                    samples = diffusion.p_sample_loop(
+                        ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
+                    samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
+                    samples = vae.decode(samples / 0.18215).sample
+
+                    # Borrowed from torchvision.utils.save_image
+                    grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
+                    ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
+
+                    step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
 
             # Save DiT checkpoint:
             if train_steps % args.ckpt_every == 0:
@@ -321,8 +331,10 @@ def main(args):
                 dist.barrier()
 
             # Log to wandb
-            if wandb_run is not None:
-                wandb_run.log(step_log, step=train_steps)
+            if wandb_run is not None and len(step_log) > 0:
+                if rank == 0:
+                    wandb_run.log(step_log, step=train_steps)
+                step_log = dict()
 
     model.eval()  # important! This disables randomized embedding dropout
     # do any sampling/FID calculation/etc. with ema (or model) in eval mode ...
@@ -346,7 +358,7 @@ if __name__ == "__main__":
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--log-every", type=int, default=100)
     parser.add_argument("--ckpt-every", type=int, default=50_000)
-    parser.add_argument("--sample-every", type=int, default=200)
+    parser.add_argument("--sample-every", type=int, default=1000)
     parser.add_argument("--single-card", action="store_true", help="Run on a single GPU")
     parser.add_argument("--use-wandb", action="store_true", help="Log run to wandb")
     args = parser.parse_args()
