@@ -193,7 +193,7 @@ def main(args):
         sample_y = torch.tensor(sample_class_labels, device=device)
         # Setup classifier-free guidance:
         sample_z = torch.cat([sample_z, sample_z], 0)
-        y_null = torch.tensor([1000] * sample_n, device=device)
+        y_null = torch.tensor([args.num_classes] * sample_n, device=device)
         sample_y = torch.cat([sample_y, y_null], 0)
         sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
     dist.barrier()
@@ -305,17 +305,19 @@ def main(args):
             # Log Image samples
             if train_steps % args.sample_every == 0:
                 if rank == 0:
-                    # Sample images:
-                    samples = diffusion.p_sample_loop(
-                        ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
-                    samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
-                    samples = vae.decode(samples / 0.18215).sample
+                    try:
+                        # Sample images:
+                        samples = diffusion.p_sample_loop(
+                            ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
+                        samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
+                        samples = vae.decode(samples / 0.18215).sample
 
-                    # Borrowed from torchvision.utils.save_image
-                    grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
-                    ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
-
-                    step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
+                        # Borrowed from torchvision.utils.save_image
+                        grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
+                        ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
+                        step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
+                    except:
+                        print('Caught Exception in Sampling, continuing run!')
                 dist.barrier()
 
             # Save DiT checkpoint:
