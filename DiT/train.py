@@ -196,6 +196,7 @@ def main(args):
         y_null = torch.tensor([1000] * sample_n, device=device)
         sample_y = torch.cat([sample_y, y_null], 0)
         sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
+    dist.barrier()
 
     # Setup optimizer (we used default Adam betas=(0.9, 0.999) and a constant learning rate of 1e-4 in our paper):
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0)
@@ -315,6 +316,7 @@ def main(args):
                     ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
 
                     step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
+                dist.barrier()
 
             # Save DiT checkpoint:
             if train_steps % args.ckpt_every == 0:
