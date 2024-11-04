@@ -257,23 +257,28 @@ class MultiScaleDiT(nn.Module):
         # return all the patches
         return res_list
 
-    def forward_with_cfg(self, x, t, y, cfg_scale):
+    def forward_with_cfg(self, x_list, t, y, cfg_scale):
         """
         Forward pass of DiT, but also batches the unconditional forward pass for classifier-free guidance.
         """
         # https://github.com/openai/glide-text2im/blob/main/notebooks/text2im.ipynb
-        half = x[: len(x) // 2]
-        combined = torch.cat([half, half], dim=0)
-        model_out = self.forward(combined, t, y)
+        combined_list = []
+        for i, x in enumerate(x_list):
+            half = x[: len(x) // 2]
+            combined = torch.cat([half, half], dim=0)
+            combined_list.append(combined)
+        model_out_list = self.forward(combined_list, t, y)
         # For exact reproducibility reasons, we apply classifier-free guidance on only
         # three channels by default. The standard approach to cfg applies it to all channels.
         # This can be done by uncommenting the following line and commenting-out the line following that.
         # eps, rest = model_out[:, :self.in_channels], model_out[:, self.in_channels:]
-        eps, rest = model_out[:, :3], model_out[:, 3:]
-        cond_eps, uncond_eps = torch.split(eps, len(eps) // 2, dim=0)
-        half_eps = uncond_eps + cfg_scale * (cond_eps - uncond_eps)
-        eps = torch.cat([half_eps, half_eps], dim=0)
-        return torch.cat([eps, rest], dim=1)
+        for i, model_out in enumerate(model_out_list):
+            eps, rest = model_out[:, :3], model_out[:, 3:]
+            cond_eps, uncond_eps = torch.split(eps, len(eps) // 2, dim=0)
+            half_eps = uncond_eps + cfg_scale * (cond_eps - uncond_eps)
+            eps = torch.cat([half_eps, half_eps], dim=0)
+            model_out_list[i] = torch.cat([eps, rest], dim=1)
+        return model_out_list
     
 
 if __name__ == "__main__":
@@ -285,8 +290,15 @@ if __name__ == "__main__":
     x3 = torch.randn(B, 4, 32, 32).cuda()
     t = torch.tensor([0]).cuda()
     y = torch.tensor([0]).cuda()
-    out1 = model([x1, x2, x3], t, y)
-    print(len(out1)) # the output is the same shape with the input despite of channels
-    out2 = model([x1, x2], t, y)
-    out3 = model([x1], t, y)
-    print(len(out2), len(out3))
+
+    # # test forward
+    # out1 = model([x1, x2, x3], t, y)
+    # print(len(out1)) # the output is the same shape with the input despite of channels
+    # out2 = model([x1, x2], t, y)
+    # out3 = model([x1], t, y)
+    # print(len(out2), len(out3))
+
+    # test forward_with_cfg
+    out4 = model.forward_with_cfg([x1, x2, x3], t, y, 4)
+    print(out4)
+

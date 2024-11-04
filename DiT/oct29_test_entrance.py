@@ -17,7 +17,7 @@ vae_model = "stabilityai/sd-vae-ft-ema" #@param ["stabilityai/sd-vae-ft-mse", "s
 latent_size = int(image_size) // 8
 
 result_folder_root = "results/003-DiT-B-4/"
-epoch = '0110000'
+epoch = '0225000'
 model_path = os.path.join(result_folder_root, f"checkpoints/{epoch}.pt") # old one  "DiT-XL-2-{image_size}x{image_size}.pt"
 # model_path = os.path.join(result_folder_root, "checkpoints/0090000.pt") # old one  "DiT-XL-2-{image_size}x{image_size}.pt"
 model_name = DiT_B_4 # DiT_XL_2
