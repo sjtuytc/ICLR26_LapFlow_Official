@@ -28,6 +28,7 @@ import logging
 import os
 
 from models import DiT_models
+from multi_scale_dit_model import MultiScaleDiT_models
 from diffusion import create_diffusion
 from diffusers.models import AutoencoderKL
 
@@ -111,8 +112,11 @@ def main(args):
     """
     Trains a new DiT model.
     """
+    # Sanity check and argument preparations
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
-
+    if args.use_multi_scale:
+        assert args.model in MultiScaleDiT_models, "Should chooce a multi-scale DiT when opening use_multi_scale."
+    
     # Setup DDP:
     if not args.single_card:
         dist.init_process_group("nccl")
@@ -146,7 +150,7 @@ def main(args):
     # Create model:
     assert args.image_size % 8 == 0, "Image size must be divisible by 8 (for the VAE encoder)."
     latent_size = args.image_size // 8
-    model = DiT_models[args.model](
+    model = model_factories[args.model](
         input_size=latent_size,
         num_classes=args.num_classes
     )
@@ -174,14 +178,14 @@ def main(args):
     dataset = ImageFolder(args.data_path, transform=transform)
     sampler = DistributedSampler(
         dataset,
-        num_replicas=dist.get_world_size(),
-        rank=rank,
+        num_replicas=dist.get_world_size() if not args.single_card else 1,
+        rank=rank if not args.single_card else 0,
         shuffle=True,
         seed=args.global_seed
     )
     loader = DataLoader(
         dataset,
-        batch_size=int(args.global_batch_size // dist.get_world_size()),
+        batch_size=int(args.global_batch_size // dist.get_world_size()) if not args.single_card else args.global_batch_size,
         shuffle=False,
         sampler=sampler,
         num_workers=args.num_workers,
@@ -191,7 +195,8 @@ def main(args):
     logger.info(f"Dataset contains {len(dataset):,} images ({args.data_path})")
 
     # Prepare models for training:
-    update_ema(ema, model.module, decay=0)  # Ensure EMA is initialized with synced weights
+    model_module = model.module if not args.single_card else model
+    update_ema(ema, model_module, decay=0)  # Ensure EMA is initialized with synced weights
     model.train()  # important! This enables embedding dropout for classifier-free guidance
     ema.eval()  # EMA model should always be in eval mode
 
@@ -218,7 +223,7 @@ def main(args):
             opt.zero_grad()
             loss.backward()
             opt.step()
-            update_ema(ema, model.module)
+            update_ema(ema, model_module)
 
             # Log loss values:
             running_loss += loss.item()
@@ -231,8 +236,11 @@ def main(args):
                 steps_per_sec = log_steps / (end_time - start_time)
                 # Reduce loss history over all processes:
                 avg_loss = torch.tensor(running_loss / log_steps, device=device)
-                dist.all_reduce(avg_loss, op=dist.ReduceOp.SUM)
-                avg_loss = avg_loss.item() / dist.get_world_size()
+                if not args.single_card:
+                    dist.all_reduce(avg_loss, op=dist.ReduceOp.SUM)
+                    avg_loss = avg_loss.item() / dist.get_world_size()
+                else:
+                    avg_loss = avg_loss.item()
                 logger.info(f"(step={train_steps:07d}) Train Loss: {avg_loss:.4f}, Train Steps/Sec: {steps_per_sec:.2f}")
                 # Reset monitoring variables:
                 running_loss = 0
@@ -243,7 +251,7 @@ def main(args):
             if train_steps % args.ckpt_every == 0:
                 if rank == 0:
                     checkpoint = {
-                        "model": model.module.state_dict(),
+                        "model": model_module.state_dict(),
                         "ema": ema.state_dict(),
                         "opt": opt.state_dict(),
                         "args": args
@@ -262,10 +270,11 @@ def main(args):
 
 if __name__ == "__main__":
     # Default args here will train DiT-XL/2 with the hyperparameters we used in our paper (except training iters).
+    model_factories = {**DiT_models, **MultiScaleDiT_models}
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-path", type=str, required=True)
     parser.add_argument("--results-dir", type=str, default="results")
-    parser.add_argument("--model", type=str, choices=list(DiT_models.keys()), default="DiT-XL/2")
+    parser.add_argument("--model", type=str, choices=list(model_factories.keys()), required=True)
     parser.add_argument("--image-size", type=int, choices=[256, 512], default=256)
     parser.add_argument("--num-classes", type=int, default=1000)
     parser.add_argument("--epochs", type=int, default=1400)
@@ -276,5 +285,6 @@ if __name__ == "__main__":
     parser.add_argument("--log-every", type=int, default=100)
     parser.add_argument("--ckpt-every", type=int, default=50_000)
     parser.add_argument("--single-card", action="store_true", help="Run on a single GPU")
+    parser.add_argument("--use-multi-scale", action="store_true", help="Use a multi-scale DiT")
     args = parser.parse_args()
     main(args)
