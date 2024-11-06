@@ -5,17 +5,20 @@
 
 from . import gaussian_diffusion as gd
 from .respace import SpacedDiffusion, space_timesteps
+from .multi_scale_gaussian_diffusion import MultiScaleSpacedDiffusion
 
 
 def create_diffusion(
     timestep_respacing,
+    use_multi_scale=False,
+    patch_nums=None,
     noise_schedule="linear", 
     use_kl=False,
     sigma_small=False,
     predict_xstart=False,
     learn_sigma=True,
     rescale_learned_sigmas=False,
-    diffusion_steps=1000
+    diffusion_steps=1000,
 ):
     betas = gd.get_named_beta_schedule(noise_schedule, diffusion_steps)
     if use_kl:
@@ -26,7 +29,9 @@ def create_diffusion(
         loss_type = gd.LossType.MSE
     if timestep_respacing is None or timestep_respacing == "":
         timestep_respacing = [diffusion_steps]
-    return SpacedDiffusion(
+    spaced_diffusion_model = MultiScaleSpacedDiffusion if use_multi_scale else SpacedDiffusion
+    additional_args = {"patch_nums": patch_nums} if use_multi_scale else {}
+    return spaced_diffusion_model(
         use_timesteps=space_timesteps(diffusion_steps, timestep_respacing),
         betas=betas,
         model_mean_type=(
@@ -41,6 +46,7 @@ def create_diffusion(
             if not learn_sigma
             else gd.ModelVarType.LEARNED_RANGE
         ),
-        loss_type=loss_type
+        loss_type=loss_type,
         # rescale_timesteps=rescale_timesteps,
+        **additional_args,
     )

@@ -133,7 +133,8 @@ def main(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
     if args.use_multi_scale:
         assert args.model in MultiScaleDiT_models, "Should chooce a multi-scale DiT when opening use_multi_scale."
-    
+    args.patch_nums = [8, 16, 32] if args.use_multi_scale else None
+
     # Setup DDP:
     if not args.single_card:
         dist.init_process_group("nccl")
@@ -174,9 +175,11 @@ def main(args):
     # Create model:
     assert args.image_size % 8 == 0, "Image size must be divisible by 8 (for the VAE encoder)."
     latent_size = args.image_size // 8
+    additional_model_kwargs = dict(patch_nums=args.patch_nums) if args.use_multi_scale else dict()
     model = model_factories[args.model](
         input_size=latent_size,
-        num_classes=args.num_classes
+        num_classes=args.num_classes,
+        **additional_model_kwargs
     )
     # Note that parameter initialization is done within the DiT constructor
     ema = deepcopy(model).to(device)  # Create an EMA of the model for use after training
@@ -185,22 +188,24 @@ def main(args):
         model = DDP(model.to(device), device_ids=[rank])
     else:
         model = model.to(device)
-    diffusion = create_diffusion(timestep_respacing="")  # default: 1000 steps, linear noise schedule
+    diffusion = create_diffusion(timestep_respacing="", use_multi_scale=args.use_multi_scale,
+                                 patch_nums=args.patch_nums)  # default: 1000 steps, linear noise schedule
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
     
-    if rank == 0:
-        # Choose parameters for logging image samples
-        sample_class_labels = [2, 4, 8, 16, 32, 64]
-        sample_n = len(sample_class_labels)
-        sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
-        sample_y = torch.tensor(sample_class_labels, device=device)
-        # Setup classifier-free guidance:
-        sample_z = torch.cat([sample_z, sample_z], 0)
-        y_null = torch.tensor([args.num_classes] * sample_n, device=device)
-        sample_y = torch.cat([sample_y, y_null], 0)
-        sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
-    dist.barrier()
+    if not args.single_card:
+        if rank == 0:
+            # Choose parameters for logging image samples
+            sample_class_labels = [2, 4, 8, 16, 32, 64]
+            sample_n = len(sample_class_labels)
+            sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
+            sample_y = torch.tensor(sample_class_labels, device=device)
+            # Setup classifier-free guidance:
+            sample_z = torch.cat([sample_z, sample_z], 0)
+            y_null = torch.tensor([args.num_classes] * sample_n, device=device)
+            sample_y = torch.cat([sample_y, y_null], 0)
+            sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
+        dist.barrier()
 
     # Setup optimizer (we used default Adam betas=(0.9, 0.999) and a constant learning rate of 1e-4 in our paper):
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0)

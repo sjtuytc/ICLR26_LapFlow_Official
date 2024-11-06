@@ -99,7 +99,7 @@ class SelfAttention(nn.Module):
 
 
 class MultiScaleDiTBlock(nn.Module):
-    def __init__(self, patch_num, hidden_size, num_heads, patch_size, mlp_ratio=4.0, **block_kwargs):
+    def __init__(self, patch_nums, hidden_size, num_heads, patch_size, mlp_ratio=4.0, **block_kwargs):
         super().__init__()
         self.norm1 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
         self.attn = SelfAttention(embed_dim=hidden_size, num_heads=num_heads, **block_kwargs)
@@ -113,7 +113,7 @@ class MultiScaleDiTBlock(nn.Module):
         )
 
         # multi scale version, casual mask
-        self.patch_nums = patch_num
+        self.patch_nums = patch_nums
         self.patch_num_sum = sum([ele**2 for ele in self.patch_nums])
         self.T_sum = sum([(ele // patch_size)**2 for ele in self.patch_nums])
         d = torch.cat([torch.full((pn*pn // patch_size ** 2,), i) for i, pn in enumerate(self.patch_nums)]).view(1, self.T_sum, 1)
@@ -145,7 +145,7 @@ class MultiScaleDiT(nn.Module):
         class_dropout_prob=0.1,
         num_classes=1000,
         learn_sigma=True,
-        patch_num = [8, 16, 32],
+        patch_nums = [8, 16, 32],
     ):
         super().__init__()
         self.input_size = input_size
@@ -156,7 +156,7 @@ class MultiScaleDiT(nn.Module):
         self.num_heads = num_heads
 
         # multi-scale settings
-        self.patch_nums = [8, 16, 32]
+        self.patch_nums = patch_nums
         self.L = sum([ele**2 for ele in self.patch_nums])
         self.T_sum = sum([(ele // patch_size)**2 for ele in self.patch_nums])
         self.x_embedder = nn.ModuleList([PatchEmbed(scale_size, patch_size, in_channels, hidden_size, bias=True) for scale_size in self.patch_nums])
@@ -171,7 +171,7 @@ class MultiScaleDiT(nn.Module):
             self.pos_embed.append(pos_param)
 
         self.blocks = nn.ModuleList([
-            MultiScaleDiTBlock(patch_num, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio) for _ in range(depth)
+            MultiScaleDiTBlock(patch_nums, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio) for _ in range(depth)
         ])
         self.final_layer = FinalLayer(hidden_size, patch_size, self.out_channels)
         self.initialize_weights()
@@ -232,8 +232,8 @@ class MultiScaleDiT(nn.Module):
     def forward(self, x_list, t, y):
         """
         Forward pass of DiT.
-        x: (N, C, H, W) tensor of spatial inputs (images or latent representations of images)
         input x_list: a list of x of different spatial inputs
+        x: (N, C, H, W) tensor of spatial inputs (images or latent representations of images)
         t: (N,) tensor of diffusion timesteps
         y: (N,) tensor of class labels
         """
@@ -255,7 +255,7 @@ class MultiScaleDiT(nn.Module):
             last_T += current_T
         for i, one_output in enumerate(output_list):
             res_list[i] = self.final_layer(res_list[i], c)  # (N, T, patch_size ** 2 * out_channels)
-            res_list[i] = self.unpatchify(res_list[i])                   # (N, out_channels, H, W)
+            res_list[i] = self.unpatchify(res_list[i])      # (N, out_channels, H, W)
         # return all the patches
         return res_list
 
@@ -334,8 +334,10 @@ MultiScaleDiT_models = {
 
 if __name__ == "__main__":
     # Test the model
-    model = MultiScaleDiT_models['MultiScaleDiT-B/4']().cuda()
-    B = 3
+    # MultiScaleDiT(depth=12, hidden_size=768, patch_size=4, num_heads=12, **kwargs)
+    kwargs = {'input_size': 32, 'num_classes': 100, 'patch_nums': [8, 16, 32]}
+    model = MultiScaleDiT_models['MultiScaleDiT-B/4'](**kwargs).cuda()
+    B = 12
     x1 = torch.randn(B, 4, 8, 8).cuda()
     x2 = torch.randn(B, 4, 16, 16).cuda()
     x3 = torch.randn(B, 4, 32, 32).cuda()
@@ -343,8 +345,8 @@ if __name__ == "__main__":
     y = torch.tensor([0]).cuda()
 
     # # test forward
-    # out1 = model([x1, x2, x3], t, y)
-    # print(len(out1)) # the output is the same shape with the input despite of channels
+    out1 = model([x1, x2, x3], t, y)
+    print(len(out1)) # the output is the same shape with the input despite of channels
     # out2 = model([x1, x2], t, y)
     # out3 = model([x1], t, y)
     # print(len(out2), len(out3))
