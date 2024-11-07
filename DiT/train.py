@@ -193,19 +193,19 @@ def main(args):
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
     
-    if not args.single_card:
-        if rank == 0:
-            # Choose parameters for logging image samples
-            sample_class_labels = [2, 4, 8, 16, 32, 64]
-            sample_n = len(sample_class_labels)
-            sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
-            sample_y = torch.tensor(sample_class_labels, device=device)
-            # Setup classifier-free guidance:
-            sample_z = torch.cat([sample_z, sample_z], 0)
-            y_null = torch.tensor([args.num_classes] * sample_n, device=device)
-            sample_y = torch.cat([sample_y, y_null], 0)
-            sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
-        dist.barrier()
+    # if not args.single_card:
+    #     if rank == 0:
+    #         # Choose parameters for logging image samples
+    #         sample_class_labels = [2, 4, 8, 16, 32, 64]
+    #         sample_n = len(sample_class_labels)
+    #         sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
+    #         sample_y = torch.tensor(sample_class_labels, device=device)
+    #         # Setup classifier-free guidance:
+    #         sample_z = torch.cat([sample_z, sample_z], 0)
+    #         y_null = torch.tensor([args.num_classes] * sample_n, device=device)
+    #         sample_y = torch.cat([sample_y, y_null], 0)
+    #         sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
+    #     dist.barrier()
 
     # Setup optimizer (we used default Adam betas=(0.9, 0.999) and a constant learning rate of 1e-4 in our paper):
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0)
@@ -248,6 +248,9 @@ def main(args):
     running_loss = 0
     running_mse = 0
     running_vb = 0
+    if args.use_multi_scale:
+        running_mse_scales = [0] * len(args.patch_nums)
+        running_vb_scales = [0] * len(args.patch_nums)
     start_time = time()
 
     logger.info(f"Training for {args.epochs} epochs...")
@@ -267,6 +270,9 @@ def main(args):
             loss = loss_dict["loss"].mean()
             mse_loss = loss_dict.get("mse", torch.zeros(1)).mean()
             vb_loss = loss_dict.get("vb", torch.zeros(1)).mean()
+            if args.use_multi_scale:
+                mse_loss_scales = [loss_dict.get(f"mse_s{i}", torch.zeros(1)).mean() for i in range(len(args.patch_nums))]
+                vb_loss_scales = [loss_dict.get(f"vb_s{i}", torch.zeros(1)).mean() for i in range(len(args.patch_nums))]
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -276,9 +282,12 @@ def main(args):
             running_loss += loss.item()
             running_mse += mse_loss.item()
             running_vb += vb_loss.item()
+            if args.use_multi_scale:
+                running_mse_scales = [running_mse_scales[i] + mse_loss_scales[i].item() for i in range(len(args.patch_nums))]
+                running_vb_scales = [running_vb_scales[i] + vb_loss_scales[i].item() for i in range(len(args.patch_nums))]
             log_steps += 1
             train_steps += 1
-            if train_steps % args.log_every == 0:
+            if train_steps % args.log_every == 1:
                 # Measure training speed:
                 torch.cuda.synchronize()
                 end_time = time()
@@ -296,48 +305,72 @@ def main(args):
                     avg_vb = torch.tensor(running_vb / log_steps, device=device)
                     dist.all_reduce(avg_vb, op=dist.ReduceOp.SUM)
                     avg_vb = avg_vb.item() / dist.get_world_size()
+
+                    if args.use_multi_scale:
+                        avg_mse_scales = [torch.tensor(running_mse_scales[i] / log_steps, device=device) for i in range(len(args.patch_nums))]
+                        avg_vb_scales = [torch.tensor(running_vb_scales[i] / log_steps, device=device) for i in range(len(args.patch_nums))]
+                        for i in range(len(args.patch_nums)):
+                            dist.all_reduce(avg_mse_scales[i], op=dist.ReduceOp.SUM)
+                            avg_mse_scales[i] = avg_mse_scales[i].item() / dist.get_world_size()
+                            dist.all_reduce(avg_vb_scales[i], op=dist.ReduceOp.SUM)
+                            avg_vb_scales[i] = avg_vb_scales[i].item() / dist.get_world_size()
                 else:
                     avg_loss = torch.tensor(running_loss / log_steps, device=device).item()
                     avg_mse = torch.tensor(running_mse / log_steps, device=device).item()
                     avg_vb = torch.tensor(running_vb / log_steps, device=device).item()
+                    if args.use_multi_scale:
+                        avg_mse_scales = [running_mse_scales[i] / log_steps for i in range(len(args.patch_nums))]
+                        avg_vb_scales = [running_vb_scales[i] / log_steps for i in range(len(args.patch_nums))]
 
                 logger.info(f"(step={train_steps:07d}) Train Loss: {avg_loss:.4f}, MSE Loss: {avg_mse:.4f}, VB Loss: {avg_vb:.4f}, Train Steps/Sec: {steps_per_sec:.2f}")
                 # Reset monitoring variables:
                 running_loss = 0
                 running_mse = 0
                 running_vb = 0
+                if args.use_multi_scale:
+                    running_mse_scales = [0] * len(args.patch_nums)
+                    running_vb_scales = [0] * len(args.patch_nums)
                 log_steps = 0
                 start_time = time()
-                if rank == 0:
+                if not args.single_card and rank == 0:
                     step_log = {
                         'steps_per_sec': steps_per_sec,
                         'train_loss': avg_loss,
                         'mse_loss': avg_mse,
                         'vb_loss': avg_vb,
-                        'epoch': epoch
+                        'epoch': epoch,
                     }
+                    if args.use_multi_scale:
+                        for i in range(len(args.patch_nums)):
+                            step_log[f"mse_s{i}"] = avg_mse_scales[i]
+                            step_log[f"vb_s{i}"] = avg_vb_scales[i]
             
-            # Log Image samples
-            if train_steps % args.sample_every == 0:
-                if rank == 0:
-                    try:
-                        # Sample images:
-                        samples = diffusion.p_sample_loop(
-                            ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
-                        samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
-                        samples = vae.decode(samples / 0.18215).sample
+            # # Log Image samples
+            # if train_steps % args.sample_every == 1:
+            #     if not args.single_card and rank == 0:
+            #         try:
+            #             # Sample images:
+            #             samples = diffusion.p_sample_loop(
+            #                 ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
+            #             samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
+            #             samples = vae.decode(samples / 0.18215).sample
 
-                        # Borrowed from torchvision.utils.save_image
-                        grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
-                        ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
-                        step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
-                    except:
-                        print('Caught Exception in Sampling, continuing run!')
-                dist.barrier()
+            #             # Borrowed from torchvision.utils.save_image
+            #             grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
+            #             ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
+            #             step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
+            #         except:
+            #             print('Caught Exception in Sampling, continuing run!')
+            #     dist.barrier()
+            # Log to wandb
+            if wandb_run is not None and len(step_log) > 0:
+                if not args.single_card and rank == 0:
+                    wandb_run.log(step_log, step=train_steps)
+                step_log = dict()
 
             # Save DiT checkpoint:
-            if train_steps % args.ckpt_every == 0:
-                if rank == 0:
+            if train_steps % args.ckpt_every == 1:
+                if not args.single_card and rank == 0:
                     checkpoint = {
                         "model": model_module.state_dict(),
                         "ema": ema.state_dict(),
@@ -349,11 +382,6 @@ def main(args):
                     logger.info(f"Saved checkpoint to {checkpoint_path}")
                 dist.barrier()
 
-            # Log to wandb
-            if wandb_run is not None and len(step_log) > 0:
-                if rank == 0:
-                    wandb_run.log(step_log, step=train_steps)
-                step_log = dict()
 
     model.eval()  # important! This disables randomized embedding dropout
     # do any sampling/FID calculation/etc. with ema (or model) in eval mode ...

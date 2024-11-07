@@ -18,7 +18,9 @@ python train.py --depth=16 --bs=8 --ep=200 --fp16=1 --alng=1e-3 --wpe=0.1 --data
 ##########################################################################################
 
 
-# cd into DiT, train
+# cd into DiT, train the baseline DiT
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 torchrun --nnodes=1 --nproc_per_node=6 train.py --model DiT-B/4 --data-path ../data/imagenet-100/train --global-batch-size 768 --ckpt-every 5000 --num-classes 100 --use-wandb
+# Multi-scale DiT training command
+CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 torchrun --nnodes=1 --nproc_per_node=6 train.py --model MultiScaleDiT-B/4 --data-path ../data/imagenet-100/train --global-batch-size 768 --ckpt-every 5000 --num-classes 100 --use-multi-scale --use-wandb
 # debug
 CUDA_VISIBLE_DEVICES=1 python train.py --single-card --model DiT-B/4 --data-path ../data/imagenet-100/train --global-batch-size 12 --ckpt-every 5000 --num-classes 100
