@@ -10,21 +10,16 @@ from timm.models.vision_transformer import PatchEmbed, Mlp
 
 # automatically import fused operators
 dropout_add_layer_norm = fused_mlp_func = memory_efficient_attention = flash_attn_func = None
-try:
-    from flash_attn.ops.layer_norm import dropout_add_layer_norm
-    from flash_attn.ops.fused_dense import fused_mlp_func
-except ImportError: pass
-# automatically import faster attention implementations
-try: from xformers.ops import memory_efficient_attention
-except ImportError: pass
-try: from flash_attn import flash_attn_func              # qkv: BLHc, ret: BLHcq
-except ImportError: pass
-try: from torch.nn.functional import scaled_dot_product_attention as slow_attn    # q, k, v: BHLc
-except ImportError:
-    def slow_attn(query, key, value, scale: float, attn_mask=None, dropout_p=0.0):
-        attn = query.mul(scale) @ key.transpose(-2, -1) # BHLc @ BHcL => BHLL
-        if attn_mask is not None: attn.add_(attn_mask)
-        return (F.dropout(attn.softmax(dim=-1), p=dropout_p, inplace=True) if dropout_p > 0 else attn.softmax(dim=-1)) @ value
+# try:
+#     from flash_attn.ops.layer_norm import dropout_add_layer_norm
+#     from flash_attn.ops.fused_dense import fused_mlp_func
+# except ImportError: pass
+# # automatically import faster attention implementations
+# try: from xformers.ops import memory_efficient_attention
+# except ImportError: pass
+# try: from flash_attn import flash_attn_func              # qkv: BLHc, ret: BLHcq
+# except ImportError: pass
+from torch.nn.functional import scaled_dot_product_attention as slow_attn    # q, k, v: BHLc
 
 
 class SelfAttention(nn.Module):
@@ -126,7 +121,7 @@ class MultiScaleDiTBlock(nn.Module):
     def forward(self, x, c):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=1)
         T_sum = x.shape[1]
-        attn_mask = self.casual_mask[:, :, :T_sum, :T_sum]
+        attn_mask = self.casual_mask[:, :, :T_sum, :T_sum]  # not very correct, check this
         x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=attn_mask)
         x = x + gate_mlp.unsqueeze(1) * self.mlp(modulate(self.norm2(x), shift_mlp, scale_mlp))
         return x
