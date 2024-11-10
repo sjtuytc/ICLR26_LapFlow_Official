@@ -11,11 +11,9 @@ result_folder_root = "results/003-DiT-B-4/"
 epoch = '0225000'
 model_path = os.path.join(result_folder_root, f"checkpoints/{epoch}.pt")
 
-
 pipe = DiTPipeline.from_pretrained("results/DiT-XL-2-256", torch_dtype=torch.float16)
 pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config)
 pipe = pipe.to("cuda")
-
 
 words = ["white shark", "umbrella"]
 

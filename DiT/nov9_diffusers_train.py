@@ -30,7 +30,7 @@ class TrainingConfig:
     lr_warmup_steps = 500
     save_image_epochs = 10
     save_model_epochs = 30
-    mixed_precision = 'fp16'  # `no` for float32, `fp16` for automatic mixed precision
+    mixed_precision = 'no'  # `no` for float32, `fp16` for automatic mixed precision
     output_dir = 'results/diffusers_train_DiT'  # the model namy locally and on the HF Hub
 
     push_to_hub = False  # whether to upload the saved model to the HF Hub
@@ -91,12 +91,14 @@ train_dataloader = torch.utils.data.DataLoader(dataset, batch_size=config.train_
 #         "UpBlock2D"  
 #       ),
 # )
+refrence_pipe = DiTPipeline.from_pretrained("facebook/DiT-XL-2-256", torch_dtype=torch.float32)
 
 model = DiTTransformer2DModel(
     num_layers=12,
     patch_size=2,
     num_attention_heads=12,
-    in_channels=3,
+    in_channels=refrence_pipe.transformer.config.in_channels,
+    out_channels=refrence_pipe.transformer.config.out_channels,
 )
 
 
@@ -104,7 +106,7 @@ noise_scheduler = DPMSolverMultistepScheduler(num_train_timesteps=1000)
 
 optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate)
 
-
+ 
 lr_scheduler = get_cosine_schedule_with_warmup(
     optimizer=optimizer,
     num_warmup_steps=config.lr_warmup_steps,
@@ -123,10 +125,9 @@ def make_grid(images, rows, cols):
 def evaluate(config, epoch, pipeline):
     # Sample some images from random noise (this is the backward diffusion process).
     # The default pipeline output type is `List[PIL.Image]`
-    images = pipeline(
-        batch_size = config.eval_batch_size, 
-        generator=torch.manual_seed(config.seed),
-    ).images
+    class_labels = torch.tensor([0] * config.eval_batch_size).to(device=pipeline.device)
+    pipeline.transformer.config.out_channels = pipeline.transformer.out_channels
+    images = pipeline(generator=torch.manual_seed(config.seed), class_labels=class_labels).images
 
     # Make a grid out of the images
     image_grid = make_grid(images, rows=4, cols=4)
@@ -146,7 +147,6 @@ def get_full_repo_name(model_id: str, organization: str = None, token: str = Non
     else:
         return f"{organization}/{model_id}"
 
-refrence_pipe = DiTPipeline.from_pretrained("facebook/DiT-XL-2-256", torch_dtype=torch.float16)
 
 def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_scheduler):
 
@@ -157,8 +157,6 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
         log_with="tensorboard",
         project_dir=os.path.join(config.output_dir, "logs")
     )
-
-    pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model), vae=refrence_pipe.vae, scheduler=noise_scheduler)
 
     if accelerator.is_main_process:
         if config.push_to_hub:
@@ -182,10 +180,24 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
         progress_bar = tqdm(total=len(train_dataloader), disable=not accelerator.is_local_main_process)
         progress_bar.set_description(f"Epoch {epoch}")
 
+        # After each epoch you optionally sample some demo images with evaluate() and save the model
+        if accelerator.is_main_process:
+            pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model).float(), vae=refrence_pipe.vae, scheduler=noise_scheduler).to(accelerator.device)
+
+            if epoch % config.save_image_epochs == 0 or epoch == config.num_epochs - 1:
+                evaluate(config, epoch, pipeline)
+
+            if epoch % config.save_model_epochs == 0 or epoch == config.num_epochs - 1:
+                if config.push_to_hub:
+                    repo.push_to_hub(commit_message=f"Epoch {epoch}", blocking=True)
+                else:
+                    pipeline.save_pretrained(config.output_dir) 
+
         for step, batch in enumerate(train_dataloader):
             clean_images = batch['images']
+            B, C, H, W = clean_images.shape
             # Sample noise to add to the images
-            noise = torch.randn(clean_images.shape).to(clean_images.device)
+            noise = torch.randn([B, model.config.in_channels, H, W]).to(clean_images.device)
             bs = clean_images.shape[0]
 
             # Sample a random timestep for each image
@@ -196,7 +208,7 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
             noisy_images = noise_scheduler.add_noise(clean_images, noise, timesteps)
             
             with accelerator.accumulate(model):
-                class_labels = torch.tensor([0] * bs).to(device=noisy_images.device)
+                class_labels = torch.tensor([0] * bs).to(device=noisy_images.device)  # todo: change this on imagenet
                 # Predict the noise residual
                 noise_pred = model(noisy_images, timesteps, class_labels, return_dict=False)[0]
                 loss = F.mse_loss(noise_pred, noise)
@@ -213,17 +225,6 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
             accelerator.log(logs, step=global_step)
             global_step += 1
 
-        # After each epoch you optionally sample some demo images with evaluate() and save the model
-        if accelerator.is_main_process:
-            pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model), scheduler=noise_scheduler)
 
-            if (epoch + 1) % config.save_image_epochs == 0 or epoch == config.num_epochs - 1:
-                evaluate(config, epoch, pipeline)
-
-            if (epoch + 1) % config.save_model_epochs == 0 or epoch == config.num_epochs - 1:
-                if config.push_to_hub:
-                    repo.push_to_hub(commit_message=f"Epoch {epoch}", blocking=True)
-                else:
-                    pipeline.save_pretrained(config.output_dir) 
 
 train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_scheduler)
