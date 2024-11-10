@@ -9,7 +9,8 @@ from torchvision import transforms
 from PIL import Image
 import os
 from diffusers import DiTTransformer2DModel
-from diffusers import DiTPipeline, DPMSolverMultistepScheduler
+from diffusers import DPMSolverMultistepScheduler
+from diffusers_local.dit_pipeline import DiTPipeline
 from diffusers.optimization import get_cosine_schedule_with_warmup
 from accelerate import Accelerator
 from huggingface_hub import HfFolder, Repository, whoami
@@ -65,34 +66,7 @@ def transform(examples):
 
 dataset.set_transform(transform)
 train_dataloader = torch.utils.data.DataLoader(dataset, batch_size=config.train_batch_size, shuffle=True)
-
-# from diffusers import UNet2DModel
-
-# model = UNet2DModel(
-#     sample_size=config.image_size,  # the target image resolution
-#     in_channels=3,  # the number of input channels, 3 for RGB images
-#     out_channels=3,  # the number of output channels
-#     layers_per_block=2,  # how many ResNet layers to use per UNet block
-#     block_out_channels=(128, 128, 256, 256, 512, 512),  # the number of output channes for each UNet block
-#     down_block_types=( 
-#         "DownBlock2D",  # a regular ResNet downsampling block
-#         "DownBlock2D", 
-#         "DownBlock2D", 
-#         "DownBlock2D", 
-#         "AttnDownBlock2D",  # a ResNet downsampling block with spatial self-attention
-#         "DownBlock2D",
-#     ), 
-#     up_block_types=(
-#         "UpBlock2D",  # a regular ResNet upsampling block
-#         "AttnUpBlock2D",  # a ResNet upsampling block with spatial self-attention
-#         "UpBlock2D", 
-#         "UpBlock2D", 
-#         "UpBlock2D", 
-#         "UpBlock2D"  
-#       ),
-# )
 refrence_pipe = DiTPipeline.from_pretrained("facebook/DiT-XL-2-256", torch_dtype=torch.float32)
-
 model = DiTTransformer2DModel(
     num_layers=12,
     patch_size=2,
@@ -103,7 +77,6 @@ model = DiTTransformer2DModel(
 
 
 noise_scheduler = DPMSolverMultistepScheduler(num_train_timesteps=1000)
-
 optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate)
 
  
@@ -149,7 +122,6 @@ def get_full_repo_name(model_id: str, organization: str = None, token: str = Non
 
 
 def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_scheduler):
-
     # Initialize accelerator and tensorboard logging
     accelerator = Accelerator(
         mixed_precision=config.mixed_precision,
@@ -157,6 +129,7 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
         log_with="tensorboard",
         project_dir=os.path.join(config.output_dir, "logs")
     )
+    device = accelerator.device
 
     if accelerator.is_main_process:
         if config.push_to_hub:
@@ -172,7 +145,7 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
     model, optimizer, train_dataloader, lr_scheduler = accelerator.prepare(
         model, optimizer, train_dataloader, lr_scheduler
     )
-    
+    scaling_factor = refrence_pipe.vae.config.scaling_factor
     global_step = 0
 
     # Now you train the model
@@ -182,7 +155,7 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
 
         # After each epoch you optionally sample some demo images with evaluate() and save the model
         if accelerator.is_main_process:
-            pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model).float(), vae=refrence_pipe.vae, scheduler=noise_scheduler).to(accelerator.device)
+            pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model).float(), vae=refrence_pipe.vae, scheduler=noise_scheduler).to(device)
 
             if epoch % config.save_image_epochs == 0 or epoch == config.num_epochs - 1:
                 evaluate(config, epoch, pipeline)
@@ -195,23 +168,25 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
 
         for step, batch in enumerate(train_dataloader):
             clean_images = batch['images']
-            B, C, H, W = clean_images.shape
+            image_latent = refrence_pipe.vae.encode(clean_images)['latent_dist'].sample().mul_(scaling_factor)
+
             # Sample noise to add to the images
-            noise = torch.randn([B, model.config.in_channels, H, W]).to(clean_images.device)
+            noise = torch.randn(image_latent.shape).to(device)
             bs = clean_images.shape[0]
 
             # Sample a random timestep for each image
-            timesteps = torch.randint(0, noise_scheduler.num_train_timesteps, (bs,), device=clean_images.device).long()
+            timesteps = torch.randint(0, noise_scheduler.num_train_timesteps, (bs,), device=device).long()
 
             # Add noise to the clean images according to the noise magnitude at each timestep
             # (this is the forward diffusion process)
-            noisy_images = noise_scheduler.add_noise(clean_images, noise, timesteps)
+            noisy_images = noise_scheduler.add_noise(image_latent, noise, timesteps)
             
             with accelerator.accumulate(model):
-                class_labels = torch.tensor([0] * bs).to(device=noisy_images.device)  # todo: change this on imagenet
+                class_labels = torch.tensor([0] * bs).to(device=device)  # todo: change this on imagenet
                 # Predict the noise residual
                 noise_pred = model(noisy_images, timesteps, class_labels, return_dict=False)[0]
-                loss = F.mse_loss(noise_pred, noise)
+                noise_pred_mean, _ = torch.split(noise_pred, noisy_images.shape[1], dim=1)
+                loss = F.mse_loss(noise_pred_mean, noise)
                 accelerator.backward(loss)
 
                 accelerator.clip_grad_norm_(model.parameters(), 1.0)
@@ -224,7 +199,5 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
             progress_bar.set_postfix(**logs)
             accelerator.log(logs, step=global_step)
             global_step += 1
-
-
 
 train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_scheduler)
