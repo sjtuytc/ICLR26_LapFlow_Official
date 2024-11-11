@@ -32,3 +32,5 @@ results/*
 
 *.pt
 
+DiT/wandb/*
+DiT/wandb

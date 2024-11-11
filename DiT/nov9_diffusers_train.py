@@ -22,29 +22,10 @@ from torch.utils.data import DataLoader
 from accelerate.utils import find_executable_batch_size
 from diffusers.models import AutoencoderKL
 from wandb.integration.diffusers import autolog
-
+from datetime import datetime
+import wandb
 
 # CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes=6 nov9_diffusers_train.py
-
-@dataclass
-class TrainingConfig:
-    image_size = 256  # the generated image resolution
-    # train_batch_size = 768
-    eval_batch_size = 16  # how many images to sample during evaluation
-    num_epochs = 50
-    gradient_accumulation_steps = 1
-    learning_rate = 1e-4
-    lr_warmup_steps = 500
-    save_image_epochs = 10
-    save_model_epochs = 30
-    mixed_precision = 'fp16'  # `no` for float32, `fp16` for automatic mixed precision
-    output_dir = 'results/nov10_diffusers_train_DiT_imagenet'  # the model namy locally and on the HF Hub
-    data_path = "../data/imagenet-100/train"
-    push_to_hub = False  # whether to upload the saved model to the HF Hub
-    hub_private_repo = False  
-    overwrite_output_dir = True  # overwrite the old model when re-running the notebook
-    class_dropout_prob = 0.1
-    seed = 0
 
 
 def make_grid(images, rows, cols):
@@ -55,13 +36,11 @@ def make_grid(images, rows, cols):
     return grid
 
 
-def evaluate(config, epoch, pipeline):
-
+def evaluate(config, epoch, pipeline, global_step):
     # Sample some images from random noise (this is the backward diffusion process).
     # The default pipeline output type is `List[PIL.Image]`
-    class_sample_list = [36,57,80,13,66,34,1,19,14,16,19,11,69,89,40,28]
-    assert len(class_sample_list) == config.eval_batch_size, "The number of class labels should match the batch size"
-    class_labels = torch.tensor(class_sample_list).to(device=pipeline.device)
+    class_labels = [36,57,80,13,66,34,1,19,14,16,19,11,69,89,40,28]
+    assert len(class_labels) == config.eval_batch_size, "The number of class labels should match the batch size"
     pipeline.transformer.config.out_channels = pipeline.transformer.out_channels
     images = pipeline(generator=torch.manual_seed(config.seed), class_labels=class_labels).images
 
@@ -72,6 +51,8 @@ def evaluate(config, epoch, pipeline):
     test_dir = os.path.join(config.output_dir, "samples")
     os.makedirs(test_dir, exist_ok=True)
     image_grid.save(f"{test_dir}/{epoch:04d}.png")
+    wandb_tracker = accelerator.get_tracker("wandb")
+    wandb_tracker.log({"samples": wandb.Image(image_grid)}, step=global_step)
 
 
 def get_full_repo_name(model_id: str, organization: str = None, token: str = None):
@@ -93,9 +74,11 @@ def train_loop(batch_size, config):
             repo = Repository(config.output_dir, clone_from=repo_name)
         elif config.output_dir is not None:
             os.makedirs(config.output_dir, exist_ok=True)
-        accelerator.init_trackers("train_example")
+        init_kwargs = {"wandb": {"dir": config.output_dir, "mode": "online",
+                                 "name": config.experiment_name, "resume": True}}
+        accelerator.init_trackers(project_name=config.project_name, init_kwargs=init_kwargs)
     
-        # Setup data:
+    # Setup data:
     transform = transforms.Compose([
         transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, config.image_size)),
         transforms.RandomHorizontalFlip(),
@@ -120,31 +103,18 @@ def train_loop(batch_size, config):
         drop_last=True
     )
 
-    # preprocess = transforms.Compose(
-    #     [
-    #         transforms.Resize((config.image_size, config.image_size)),
-    #         transforms.RandomHorizontalFlip(),
-    #         transforms.ToTensor(),
-    #         transforms.Normalize([0.5], [0.5]),
-    #     ]
-    # )
-    # def transform(examples):
-    #     images = [preprocess(image.convert("RGB")) for image in examples["image"]]
-    #     return {"images": images}
-    # dataset.set_transform(transform)
-    # train_dataloader = torch.utils.data.DataLoader(dataset, batch_size=config.train_batch_size, shuffle=True)
-
-    # refrence_pipe = DiTPipeline.from_pretrained("results/DiT-XL-2-256", torch_dtype=torch.float16, use_safetensors=False)
-    # refrence_pipe.vae.to(device) # vae parameters 83,653,863
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-ema").to(device)
     model = DiTTransformer2DModel(
         num_layers=12,
         patch_size=4,
-        num_attention_heads=12,
+        num_attention_heads=6,
+        attention_head_dim=32,
+        # num_attention_heads=12,
+        # attention_head_dim=64,
         in_channels=4,
         out_channels=8,
     ).to(device)
-    # 185,071,520
+    print(f"Model has {sum(p.numel() for p in model.parameters() if p.requires_grad)} parameters")
     noise_scheduler = DPMSolverMultistepScheduler(num_train_timesteps=1000)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=0)
     # lr_scheduler = get_cosine_schedule_with_warmup(
@@ -156,9 +126,7 @@ def train_loop(batch_size, config):
     # Prepare everything
     # There is no specific order to remember, you just need to unpack the 
     # objects in the same order you gave them to the prepare method.
-    model, optimizer, train_dataloader = accelerator.prepare(
-        model, optimizer, train_dataloader
-    )
+    model, optimizer, train_dataloader = accelerator.prepare(model, optimizer, train_dataloader)
     scaling_factor = vae.config.scaling_factor
     global_step = 0
 
@@ -169,11 +137,11 @@ def train_loop(batch_size, config):
 
         # After each epoch you optionally sample some demo images with evaluate() and save the model
         if accelerator.is_main_process:
-            autolog(init=dict(project="diffusers_logging"))
+            autolog(init=dict(project=config.project_name))
             pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model), vae=vae, scheduler=noise_scheduler).to(device)
 
             if epoch % config.save_image_epochs == 0 or epoch == config.num_epochs - 1:
-                evaluate(config, epoch, pipeline)
+                evaluate(config, epoch, pipeline, global_step)
 
             if epoch % config.save_model_epochs == 0 or epoch == config.num_epochs - 1:
                 if config.push_to_hub:
@@ -190,7 +158,7 @@ def train_loop(batch_size, config):
             bs = clean_images.shape[0]
 
             # Sample a random timestep for each image
-            timesteps = torch.randint(0, noise_scheduler.num_train_timesteps, (bs,), device=device).long()
+            timesteps = torch.randint(0, noise_scheduler.config.num_train_timesteps, (bs,), device=device).long()
 
             # Add noise to the clean images according to the noise magnitude at each timestep
             # (this is the forward diffusion process)
@@ -221,7 +189,31 @@ def train_loop(batch_size, config):
 
 
 if __name__ == "__main__":
+    @dataclass
+    class TrainingConfig:
+        image_size = 256  # the generated image resolution
+        eval_batch_size = 16  # how many images to sample during evaluation
+        num_epochs = 1400
+        gradient_accumulation_steps = 1
+        learning_rate = 1e-4
+        lr_warmup_steps = 500
+        save_image_epochs = 10
+        save_model_epochs = 30
+        mixed_precision = 'fp16'  # `no` for float32, `fp16` for automatic mixed precision
+        results_dir = 'results'  # root folder of results
+        experiment_name = 'system_maintaining'  # the model namy locally and on the HF Hub
+        data_path = "../data/imagenet-100/train"
+        project_name = "multidim_diffusion"
+        push_to_hub = False  # whether to upload the saved model to the HF Hub
+        hub_private_repo = False  
+        overwrite_output_dir = True  # overwrite the old model when re-running the notebook
+        class_dropout_prob = 0.1
+        seed = 0
+
     config = TrainingConfig()
+    date_string = datetime.now().strftime("%m-%d-%H-%M")
+    config.experiment_name = date_string + "_" + config.experiment_name
+    config.output_dir = os.path.join(config.results_dir, config.experiment_name)
 
     accelerator = Accelerator(
         mixed_precision=config.mixed_precision,

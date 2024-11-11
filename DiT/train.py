@@ -193,19 +193,6 @@ def main(args):
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
     logger.info(f"VAE Parameters: {sum(p.numel() for p in vae.parameters()):,}")    
-    # if not args.single_card:
-    #     if rank == 0:
-    #         # Choose parameters for logging image samples
-    #         sample_class_labels = [2, 4, 8, 16, 32, 64]
-    #         sample_n = len(sample_class_labels)
-    #         sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
-    #         sample_y = torch.tensor(sample_class_labels, device=device)
-    #         # Setup classifier-free guidance:
-    #         sample_z = torch.cat([sample_z, sample_z], 0)
-    #         y_null = torch.tensor([args.num_classes] * sample_n, device=device)
-    #         sample_y = torch.cat([sample_y, y_null], 0)
-    #         sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0) # TODO make a parameter
-    #     dist.barrier()
 
     # Setup optimizer (we used default Adam betas=(0.9, 0.999) and a constant learning rate of 1e-4 in our paper):
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0)
