@@ -192,7 +192,7 @@ def main(args):
                                  patch_nums=args.patch_nums)  # default: 1000 steps, linear noise schedule
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
-    
+    logger.info(f"VAE Parameters: {sum(p.numel() for p in vae.parameters()):,}")    
     # if not args.single_card:
     #     if rank == 0:
     #         # Choose parameters for logging image samples

@@ -16,14 +16,20 @@ from accelerate import Accelerator
 from huggingface_hub import HfFolder, Repository, whoami
 from tqdm.auto import tqdm
 from pathlib import Path
+from train import center_crop_arr  # todo: make this into another helper file
+from torchvision.datasets import ImageFolder
+from torch.utils.data import DataLoader
+from accelerate.utils import find_executable_batch_size
+from diffusers.models import AutoencoderKL
+from wandb.integration.diffusers import autolog
 
 
-# accelerate launch --multi_gpu --num_processes=6 nov9_diffusers_train.py
+# CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes=6 nov9_diffusers_train.py
 
 @dataclass
 class TrainingConfig:
-    image_size = 128  # the generated image resolution
-    train_batch_size = 16
+    image_size = 256  # the generated image resolution
+    # train_batch_size = 768
     eval_batch_size = 16  # how many images to sample during evaluation
     num_epochs = 50
     gradient_accumulation_steps = 1
@@ -31,60 +37,14 @@ class TrainingConfig:
     lr_warmup_steps = 500
     save_image_epochs = 10
     save_model_epochs = 30
-    mixed_precision = 'no'  # `no` for float32, `fp16` for automatic mixed precision
-    output_dir = 'results/diffusers_train_DiT'  # the model namy locally and on the HF Hub
-
+    mixed_precision = 'fp16'  # `no` for float32, `fp16` for automatic mixed precision
+    output_dir = 'results/nov10_diffusers_train_DiT_imagenet'  # the model namy locally and on the HF Hub
+    data_path = "../data/imagenet-100/train"
     push_to_hub = False  # whether to upload the saved model to the HF Hub
     hub_private_repo = False  
     overwrite_output_dir = True  # overwrite the old model when re-running the notebook
+    class_dropout_prob = 0.1
     seed = 0
-
-config = TrainingConfig()
-
-# load_from_disk("/ssdscratch/scml-shared/imagenet100-arrow/train")
-
-# config.dataset_name = "imagefolder"
-# dataset = load_dataset("imagefolder", data_dir="../data/imagenet-100/train", streaming=True)
-# dataset = load_dataset("imagenet-1K", split="train", trust_remote_code=True)
-
-config.dataset_name = "huggan/smithsonian_butterflies_subset"
-dataset = load_dataset(config.dataset_name, split="train")
-
-
-preprocess = transforms.Compose(
-    [
-        transforms.Resize((config.image_size, config.image_size)),
-        transforms.RandomHorizontalFlip(),
-        transforms.ToTensor(),
-        transforms.Normalize([0.5], [0.5]),
-    ]
-)
-
-def transform(examples):
-    images = [preprocess(image.convert("RGB")) for image in examples["image"]]
-    return {"images": images}
-
-dataset.set_transform(transform)
-train_dataloader = torch.utils.data.DataLoader(dataset, batch_size=config.train_batch_size, shuffle=True)
-refrence_pipe = DiTPipeline.from_pretrained("facebook/DiT-XL-2-256", torch_dtype=torch.float32)
-model = DiTTransformer2DModel(
-    num_layers=12,
-    patch_size=2,
-    num_attention_heads=12,
-    in_channels=refrence_pipe.transformer.config.in_channels,
-    out_channels=refrence_pipe.transformer.config.out_channels,
-)
-
-
-noise_scheduler = DPMSolverMultistepScheduler(num_train_timesteps=1000)
-optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate)
-
- 
-lr_scheduler = get_cosine_schedule_with_warmup(
-    optimizer=optimizer,
-    num_warmup_steps=config.lr_warmup_steps,
-    num_training_steps=(len(train_dataloader) * config.num_epochs),
-)
 
 
 def make_grid(images, rows, cols):
@@ -96,9 +56,12 @@ def make_grid(images, rows, cols):
 
 
 def evaluate(config, epoch, pipeline):
+
     # Sample some images from random noise (this is the backward diffusion process).
     # The default pipeline output type is `List[PIL.Image]`
-    class_labels = torch.tensor([0] * config.eval_batch_size).to(device=pipeline.device)
+    class_sample_list = [36,57,80,13,66,34,1,19,14,16,19,11,69,89,40,28]
+    assert len(class_sample_list) == config.eval_batch_size, "The number of class labels should match the batch size"
+    class_labels = torch.tensor(class_sample_list).to(device=pipeline.device)
     pipeline.transformer.config.out_channels = pipeline.transformer.out_channels
     images = pipeline(generator=torch.manual_seed(config.seed), class_labels=class_labels).images
 
@@ -120,17 +83,10 @@ def get_full_repo_name(model_id: str, organization: str = None, token: str = Non
     else:
         return f"{organization}/{model_id}"
 
-
-def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_scheduler):
+# @find_executable_batch_size(starting_batch_size=128)
+def train_loop(batch_size, config):
     # Initialize accelerator and tensorboard logging
-    accelerator = Accelerator(
-        mixed_precision=config.mixed_precision,
-        gradient_accumulation_steps=config.gradient_accumulation_steps, 
-        log_with="tensorboard",
-        project_dir=os.path.join(config.output_dir, "logs")
-    )
-    device = accelerator.device
-
+    config.train_batch_size = batch_size
     if accelerator.is_main_process:
         if config.push_to_hub:
             repo_name = get_full_repo_name(Path(config.output_dir).name)
@@ -139,13 +95,71 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
             os.makedirs(config.output_dir, exist_ok=True)
         accelerator.init_trackers("train_example")
     
+        # Setup data:
+    transform = transforms.Compose([
+        transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, config.image_size)),
+        transforms.RandomHorizontalFlip(),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True)
+    ])
+    dataset = ImageFolder(config.data_path, transform=transform)
+    # sampler = DistributedSampler(
+    #     dataset,
+    #     num_replicas=dist.get_world_size() if not args.single_card else 1,
+    #     rank=rank if not args.single_card else 0,
+    #     shuffle=True,
+    #     seed=args.global_seed
+    # )
+    train_dataloader = DataLoader(
+        dataset,
+        batch_size=config.train_batch_size,
+        shuffle=False,
+        # sampler=sampler,
+        num_workers=4,
+        pin_memory=True,
+        drop_last=True
+    )
+
+    # preprocess = transforms.Compose(
+    #     [
+    #         transforms.Resize((config.image_size, config.image_size)),
+    #         transforms.RandomHorizontalFlip(),
+    #         transforms.ToTensor(),
+    #         transforms.Normalize([0.5], [0.5]),
+    #     ]
+    # )
+    # def transform(examples):
+    #     images = [preprocess(image.convert("RGB")) for image in examples["image"]]
+    #     return {"images": images}
+    # dataset.set_transform(transform)
+    # train_dataloader = torch.utils.data.DataLoader(dataset, batch_size=config.train_batch_size, shuffle=True)
+
+    # refrence_pipe = DiTPipeline.from_pretrained("results/DiT-XL-2-256", torch_dtype=torch.float16, use_safetensors=False)
+    # refrence_pipe.vae.to(device) # vae parameters 83,653,863
+    vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-ema").to(device)
+    model = DiTTransformer2DModel(
+        num_layers=12,
+        patch_size=4,
+        num_attention_heads=12,
+        in_channels=4,
+        out_channels=8,
+    ).to(device)
+    # 185,071,520
+    noise_scheduler = DPMSolverMultistepScheduler(num_train_timesteps=1000)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=0)
+    # lr_scheduler = get_cosine_schedule_with_warmup(
+    #     optimizer=optimizer,
+    #     num_warmup_steps=config.lr_warmup_steps,
+    #     num_training_steps=(len(train_dataloader) * config.num_epochs),
+    # )
+
     # Prepare everything
     # There is no specific order to remember, you just need to unpack the 
     # objects in the same order you gave them to the prepare method.
-    model, optimizer, train_dataloader, lr_scheduler = accelerator.prepare(
-        model, optimizer, train_dataloader, lr_scheduler
+    model, optimizer, train_dataloader = accelerator.prepare(
+        model, optimizer, train_dataloader
     )
-    scaling_factor = refrence_pipe.vae.config.scaling_factor
+    scaling_factor = vae.config.scaling_factor
     global_step = 0
 
     # Now you train the model
@@ -155,7 +169,8 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
 
         # After each epoch you optionally sample some demo images with evaluate() and save the model
         if accelerator.is_main_process:
-            pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model).float(), vae=refrence_pipe.vae, scheduler=noise_scheduler).to(device)
+            autolog(init=dict(project="diffusers_logging"))
+            pipeline = DiTPipeline(transformer=accelerator.unwrap_model(model), vae=vae, scheduler=noise_scheduler).to(device)
 
             if epoch % config.save_image_epochs == 0 or epoch == config.num_epochs - 1:
                 evaluate(config, epoch, pipeline)
@@ -167,8 +182,8 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
                     pipeline.save_pretrained(config.output_dir) 
 
         for step, batch in enumerate(train_dataloader):
-            clean_images = batch['images']
-            image_latent = refrence_pipe.vae.encode(clean_images)['latent_dist'].sample().mul_(scaling_factor)
+            clean_images, class_labels = batch
+            image_latent = vae.encode(clean_images)['latent_dist'].sample().mul_(scaling_factor)
 
             # Sample noise to add to the images
             noise = torch.randn(image_latent.shape).to(device)
@@ -182,22 +197,45 @@ def train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_s
             noisy_images = noise_scheduler.add_noise(image_latent, noise, timesteps)
             
             with accelerator.accumulate(model):
-                class_labels = torch.tensor([0] * bs).to(device=device)  # todo: change this on imagenet
+                drop_ids = torch.rand(class_labels.shape[0], device=device) < config.class_dropout_prob
+                class_labels[drop_ids] = 1000  # set to a random class, 1000 is hard-coded anywhere
+
                 # Predict the noise residual
                 noise_pred = model(noisy_images, timesteps, class_labels, return_dict=False)[0]
                 noise_pred_mean, _ = torch.split(noise_pred, noisy_images.shape[1], dim=1)
-                loss = F.mse_loss(noise_pred_mean, noise)
+                with accelerator.autocast():
+                    loss = F.mse_loss(noise_pred_mean, noise)
                 accelerator.backward(loss)
 
                 accelerator.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
-                lr_scheduler.step()
+                # lr_scheduler.step()
                 optimizer.zero_grad()
             
             progress_bar.update(1)
-            logs = {"loss": loss.detach().item(), "lr": lr_scheduler.get_last_lr()[0], "step": global_step}
+            logs = {"loss": loss.detach().item(), "step": global_step}
             progress_bar.set_postfix(**logs)
             accelerator.log(logs, step=global_step)
             global_step += 1
 
-train_loop(config, model, noise_scheduler, optimizer, train_dataloader, lr_scheduler)
+
+
+if __name__ == "__main__":
+    config = TrainingConfig()
+
+    accelerator = Accelerator(
+        mixed_precision=config.mixed_precision,
+        gradient_accumulation_steps=config.gradient_accumulation_steps, 
+        log_with="wandb",
+        project_dir=os.path.join(config.output_dir, "logs")
+    )
+
+    device = accelerator.device
+
+    # dataset = load_from_disk("/ssdscratch/scml-shared/imagenet-100-arrow/train")
+
+    # # butterfly dataset
+    # config.dataset_name = "huggan/smithsonian_butterflies_subset"
+    # dataset = load_dataset(config.dataset_name, split="train")
+    train_loop(batch_size=50, config=config)
+    # train_loop(config)
