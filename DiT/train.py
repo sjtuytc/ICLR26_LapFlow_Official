@@ -38,7 +38,6 @@ from diffusers.models import AutoencoderKL
 #################################################################################
 #                             Training Helper Functions                         #
 #################################################################################
-
 @torch.no_grad()
 def update_ema(ema_model, model, decay=0.9999):
     """
@@ -84,6 +83,7 @@ def create_logger(logging_dir):
         logger.addHandler(logging.NullHandler())
     return logger
 
+
 def initialize_wandb(output_dir, project_name, run_name):
     # Initialize wandb for metrics logging
     wandb_run = wandb.init(
@@ -99,6 +99,7 @@ def initialize_wandb(output_dir, project_name, run_name):
         }
     )
     return wandb_run
+
 
 def center_crop_arr(pil_image, image_size):
     """
@@ -193,6 +194,20 @@ def main(args):
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
     logger.info(f"VAE Parameters: {sum(p.numel() for p in vae.parameters()):,}")    
+
+    if not args.single_card:
+        if rank == 0:
+            # Choose parameters for logging image samples
+            sample_class_labels = [2, 4, 8, 16, 32, 64]
+            sample_n = len(sample_class_labels)
+            sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
+            sample_y = torch.tensor(sample_class_labels, device=device)
+            # Setup classifier-free guidance:
+            sample_z = torch.cat([sample_z, sample_z], 0)
+            y_null = torch.tensor([args.num_classes] * sample_n, device=device)
+            sample_y = torch.cat([sample_y, y_null], 0)
+            sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0)
+        dist.barrier()
 
     # Setup optimizer (we used default Adam betas=(0.9, 0.999) and a constant learning rate of 1e-4 in our paper):
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0)
@@ -332,23 +347,21 @@ def main(args):
                             step_log[f"mse_s{i}"] = avg_mse_scales[i]
                             step_log[f"vb_s{i}"] = avg_vb_scales[i]
             
-            # # Log Image samples
-            # if train_steps % args.sample_every == 1:
-            #     if not args.single_card and rank == 0:
-            #         try:
-            #             # Sample images:
-            #             samples = diffusion.p_sample_loop(
-            #                 ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
-            #             samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
-            #             samples = vae.decode(samples / 0.18215).sample
+            # Log Image samples
+            if train_steps % args.sample_every == 1:
+                if not args.single_card and rank == 0:
+                    # Sample images:
+                    samples = diffusion.p_sample_loop(
+                        ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
+                    samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
+                    samples = vae.decode(samples / 0.18215).sample
 
-            #             # Borrowed from torchvision.utils.save_image
-            #             grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
-            #             ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
-            #             step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
-            #         except:
-            #             print('Caught Exception in Sampling, continuing run!')
-            #     dist.barrier()
+                    # Borrowed from torchvision.utils.save_image
+                    grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
+                    ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
+                    step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
+                dist.barrier()
+
             # Log to wandb
             if wandb_run is not None and len(step_log) > 0:
                 if not args.single_card and rank == 0:

@@ -158,7 +158,7 @@ class MultiScaleDiT(nn.Module):
         self.t_embedder = TimestepEmbedder(hidden_size)
         self.y_embedder = LabelEmbedder(num_classes, hidden_size, class_dropout_prob)
         
-        # Will use fixed sin-cos embedding:
+        # Will use fixed sin-cos embedding
         self.pos_embed = []
         for i, embed in enumerate(self.x_embedder):
             pos_param = nn.Parameter(torch.zeros(1, embed.num_patches, hidden_size), requires_grad=False)
@@ -170,6 +170,8 @@ class MultiScaleDiT(nn.Module):
         ])
         self.final_layer = FinalLayer(hidden_size, patch_size, self.out_channels)
         self.initialize_weights()
+        self.dtype = next(self.parameters()).dtype 
+        self.sample_size = hidden_size
 
     def initialize_weights(self):
         # Initialize transformer layers:
@@ -232,6 +234,7 @@ class MultiScaleDiT(nn.Module):
         t: (N,) tensor of diffusion timesteps
         y: (N,) tensor of class labels
         """
+        assert type(x_list) == list, "the input of MultiScaleDiT should be a list of tensors"
         output_list = []
         for i, x in enumerate(x_list):
             output_list.append(self.x_embedder[i](x) + self.pos_embed[i]) # T = H * W / patch_size ** 2
@@ -276,6 +279,10 @@ class MultiScaleDiT(nn.Module):
             eps = torch.cat([half_eps, half_eps], dim=0)
             model_out_list[i] = torch.cat([eps, rest], dim=1)
         return model_out_list
+    
+    @property
+    def device(self):
+        return next(self.parameters()).device
     
 
 #################################################################################

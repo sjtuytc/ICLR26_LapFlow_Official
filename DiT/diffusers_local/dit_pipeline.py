@@ -148,10 +148,9 @@ class DiTPipeline(DiffusionPipeline):
                 If `return_dict` is `True`, [`~pipelines.ImagePipelineOutput`] is returned, otherwise a `tuple` is
                 returned where the first element is a list with the generated images
         """
-
         batch_size = len(class_labels)
-        latent_size = self.transformer.config.sample_size
-        latent_channels = self.transformer.config.in_channels
+        latent_size = self.transformer.sample_size
+        latent_channels = self.transformer.in_channels
 
         latents = randn_tensor(
             shape=(batch_size, latent_channels, latent_size, latent_size),
@@ -189,7 +188,7 @@ class DiTPipeline(DiffusionPipeline):
             timesteps = timesteps.expand(latent_model_input.shape[0])
             # predict noise model_output
             noise_pred = self.transformer(
-                latent_model_input, timestep=timesteps, class_labels=class_labels_input
+                latent_model_input, timesteps, class_labels_input
             ).sample
 
             # perform guidance

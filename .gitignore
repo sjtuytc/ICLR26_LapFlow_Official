@@ -34,3 +34,5 @@ results/*
 
 DiT/wandb/*
 DiT/wandb
+DiT/wandb/latest-run
+DiT/wandb/latest-run/*

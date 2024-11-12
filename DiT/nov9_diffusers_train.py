@@ -8,9 +8,10 @@ import matplotlib.pyplot as plt
 from torchvision import transforms
 from PIL import Image
 import os
-from diffusers import DiTTransformer2DModel
 from diffusers import DPMSolverMultistepScheduler
+from diffusers_local.dit_transformer2d import DiTTransformer2DModel
 from diffusers_local.dit_pipeline import DiTPipeline
+from multi_scale_dit_model import MultiScaleDiT
 from diffusers.optimization import get_cosine_schedule_with_warmup
 from accelerate import Accelerator
 from huggingface_hub import HfFolder, Repository, whoami
@@ -41,7 +42,7 @@ def evaluate(config, epoch, pipeline, global_step):
     # The default pipeline output type is `List[PIL.Image]`
     class_labels = [36,57,80,13,66,34,1,19,14,16,19,11,69,89,40,28]
     assert len(class_labels) == config.eval_batch_size, "The number of class labels should match the batch size"
-    pipeline.transformer.config.out_channels = pipeline.transformer.out_channels
+    # pipeline.transformer.config.out_channels = pipeline.transformer.out_channels
     images = pipeline(generator=torch.manual_seed(config.seed), class_labels=class_labels).images
 
     # Make a grid out of the images
@@ -74,7 +75,7 @@ def train_loop(batch_size, config):
             repo = Repository(config.output_dir, clone_from=repo_name)
         elif config.output_dir is not None:
             os.makedirs(config.output_dir, exist_ok=True)
-        init_kwargs = {"wandb": {"dir": config.output_dir, "mode": "online",
+        init_kwargs = {"wandb": {"dir": config.output_dir, "mode": "offline",
                                  "name": config.experiment_name, "resume": True}}
         accelerator.init_trackers(project_name=config.project_name, init_kwargs=init_kwargs)
     
@@ -104,16 +105,23 @@ def train_loop(batch_size, config):
     )
 
     vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-ema").to(device)
-    model = DiTTransformer2DModel(
-        num_layers=12,
-        patch_size=4,
-        num_attention_heads=6,
-        attention_head_dim=32,
-        # num_attention_heads=12,
-        # attention_head_dim=64,
-        in_channels=4,
-        out_channels=8,
-    ).to(device)
+    if config.use_multi_scale:
+        model = MultiScaleDiT(
+            depth=12,
+            patch_size=4,
+            hidden_size=32*12,
+            num_heads=6,
+            in_channels=4,
+            ).to(device)
+    else:
+        model = DiTTransformer2DModel(
+            num_layers=12,
+            patch_size=4,
+            num_attention_heads=6,
+            attention_head_dim=32,
+            in_channels=4,
+            out_channels=8,
+        ).to(device)
     print(f"Model has {sum(p.numel() for p in model.parameters() if p.requires_grad)} parameters")
     noise_scheduler = DPMSolverMultistepScheduler(num_train_timesteps=1000)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=0)
@@ -201,7 +209,7 @@ if __name__ == "__main__":
         save_model_epochs = 30
         mixed_precision = 'fp16'  # `no` for float32, `fp16` for automatic mixed precision
         results_dir = 'results'  # root folder of results
-        experiment_name = 'system_maintaining'  # the model namy locally and on the HF Hub
+        experiment_name = 'debug'  # the model namy locally and on the HF Hub
         data_path = "../data/imagenet-100/train"
         project_name = "multidim_diffusion"
         push_to_hub = False  # whether to upload the saved model to the HF Hub
@@ -209,6 +217,7 @@ if __name__ == "__main__":
         overwrite_output_dir = True  # overwrite the old model when re-running the notebook
         class_dropout_prob = 0.1
         seed = 0
+        use_multi_scale = True
 
     config = TrainingConfig()
     date_string = datetime.now().strftime("%m-%d-%H-%M")
@@ -223,7 +232,6 @@ if __name__ == "__main__":
     )
 
     device = accelerator.device
-
     # dataset = load_from_disk("/ssdscratch/scml-shared/imagenet-100-arrow/train")
 
     # # butterfly dataset
