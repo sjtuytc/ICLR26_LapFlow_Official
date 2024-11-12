@@ -247,12 +247,7 @@ def main(args):
     # Variables for monitoring/logging purposes:
     train_steps = 0
     log_steps = 0
-    running_loss = 0
-    running_mse = 0
-    running_vb = 0
-    if args.use_multi_scale:
-        running_mse_scales = [0] * len(args.patch_nums)
-        running_vb_scales = [0] * len(args.patch_nums)
+    running_losses = dict()
     start_time = time()
 
     logger.info(f"Training for {args.epochs} epochs...")
@@ -270,23 +265,17 @@ def main(args):
             model_kwargs = dict(y=y)
             loss_dict = diffusion.training_losses(model, x, t, model_kwargs)
             loss = loss_dict["loss"].mean()
-            mse_loss = loss_dict.get("mse", torch.zeros(1)).mean()
-            vb_loss = loss_dict.get("vb", torch.zeros(1)).mean()
-            if args.use_multi_scale:
-                mse_loss_scales = [loss_dict.get(f"mse_s{i}", torch.zeros(1)).mean() for i in range(len(args.patch_nums))]
-                vb_loss_scales = [loss_dict.get(f"vb_s{i}", torch.zeros(1)).mean() for i in range(len(args.patch_nums))]
             opt.zero_grad()
             loss.backward()
             opt.step()
             update_ema(ema, model_module)
 
             # Log loss values:
-            running_loss += loss.item()
-            running_mse += mse_loss.item()
-            running_vb += vb_loss.item()
-            if args.use_multi_scale:
-                running_mse_scales = [running_mse_scales[i] + mse_loss_scales[i].item() for i in range(len(args.patch_nums))]
-                running_vb_scales = [running_vb_scales[i] + vb_loss_scales[i].item() for i in range(len(args.patch_nums))]
+            for loss_name, loss_vector in loss_dict.items():
+                if loss_name not in running_losses:
+                    running_losses[loss_name] = 0
+                running_losses[loss_name] += loss_vector.mean().item()
+
             log_steps += 1
             train_steps += 1
             if train_steps % args.log_every == 1:
@@ -294,58 +283,32 @@ def main(args):
                 torch.cuda.synchronize()
                 end_time = time()
                 steps_per_sec = log_steps / (end_time - start_time)
-                if not args.single_card:
-                    # Reduce loss history over all processes:
-                    avg_loss = torch.tensor(running_loss / log_steps, device=device)
-                    dist.all_reduce(avg_loss, op=dist.ReduceOp.SUM)
-                    avg_loss = avg_loss.item() / dist.get_world_size()
+                average_losses = dict()
+                for loss_name, loss_value in running_losses.items():
+                    if not args.single_card:
+                        avg_val = torch.tensor(loss_value / log_steps, device=device)
+                        dist.all_reduce(avg_val, op=dist.ReduceOp.SUM)
+                        avg_val = avg_val.item() / dist.get_world_size()
+                    else:
+                        avg_val = torch.tensor(loss_value / log_steps, device=device).item()
+                    
+                    average_losses[loss_name] = avg_val
 
-                    avg_mse = torch.tensor(running_mse / log_steps, device=device)
-                    dist.all_reduce(avg_mse, op=dist.ReduceOp.SUM)
-                    avg_mse = avg_mse.item() / dist.get_world_size()
-
-                    avg_vb = torch.tensor(running_vb / log_steps, device=device)
-                    dist.all_reduce(avg_vb, op=dist.ReduceOp.SUM)
-                    avg_vb = avg_vb.item() / dist.get_world_size()
-
-                    if args.use_multi_scale:
-                        avg_mse_scales = [torch.tensor(running_mse_scales[i] / log_steps, device=device) for i in range(len(args.patch_nums))]
-                        avg_vb_scales = [torch.tensor(running_vb_scales[i] / log_steps, device=device) for i in range(len(args.patch_nums))]
-                        for i in range(len(args.patch_nums)):
-                            dist.all_reduce(avg_mse_scales[i], op=dist.ReduceOp.SUM)
-                            avg_mse_scales[i] = avg_mse_scales[i].item() / dist.get_world_size()
-                            dist.all_reduce(avg_vb_scales[i], op=dist.ReduceOp.SUM)
-                            avg_vb_scales[i] = avg_vb_scales[i].item() / dist.get_world_size()
-                else:
-                    avg_loss = torch.tensor(running_loss / log_steps, device=device).item()
-                    avg_mse = torch.tensor(running_mse / log_steps, device=device).item()
-                    avg_vb = torch.tensor(running_vb / log_steps, device=device).item()
-                    if args.use_multi_scale:
-                        avg_mse_scales = [running_mse_scales[i] / log_steps for i in range(len(args.patch_nums))]
-                        avg_vb_scales = [running_vb_scales[i] / log_steps for i in range(len(args.patch_nums))]
-
-                logger.info(f"(step={train_steps:07d}) Train Loss: {avg_loss:.4f}, MSE Loss: {avg_mse:.4f}, VB Loss: {avg_vb:.4f}, Train Steps/Sec: {steps_per_sec:.2f}")
+                logger.info(f"(step={train_steps:07d}) Train Loss: {average_losses.get('loss', 0):.4f}, MSE Loss: {average_losses.get('mse', 0):.4f}, VB Loss: {average_losses.get('vb', 0):.4f}, Train Steps/Sec: {steps_per_sec:.2f}")
                 # Reset monitoring variables:
-                running_loss = 0
-                running_mse = 0
-                running_vb = 0
-                if args.use_multi_scale:
-                    running_mse_scales = [0] * len(args.patch_nums)
-                    running_vb_scales = [0] * len(args.patch_nums)
+                running_losses = dict()
                 log_steps = 0
                 start_time = time()
                 if not args.single_card and rank == 0:
                     step_log = {
                         'steps_per_sec': steps_per_sec,
-                        'train_loss': avg_loss,
-                        'mse_loss': avg_mse,
-                        'vb_loss': avg_vb,
-                        'epoch': epoch,
+                        'epoch': epoch
                     }
-                    if args.use_multi_scale:
-                        for i in range(len(args.patch_nums)):
-                            step_log[f"mse_s{i}"] = avg_mse_scales[i]
-                            step_log[f"vb_s{i}"] = avg_vb_scales[i]
+                    # Patch for compatibility with baseline
+                    average_losses['train_loss'] = average_losses['loss']
+                    average_losses['mse_loss'] = average_losses['mse']
+                    average_losses['vb_loss'] = average_losses['vb']
+                    step_log.update(average_losses)
             
             # Log Image samples
             if train_steps % args.sample_every == 1:
