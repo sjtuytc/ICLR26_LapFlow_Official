@@ -756,7 +756,7 @@ class GaussianDiffusion:
                 # Learn the variance using the variational bound, but don't let
                 # it affect our mean prediction.
                 frozen_out = th.cat([model_output.detach(), model_var_values], dim=1)
-                terms["vb"] = self._vb_terms_bpd(
+                terms["vb_loss"] = self._vb_terms_bpd(
                     model=lambda *args, r=frozen_out: r,
                     x_start=x_start,
                     x_t=x_t,
@@ -766,7 +766,7 @@ class GaussianDiffusion:
                 if self.loss_type == LossType.RESCALED_MSE:
                     # Divide by 1000 for equivalence with initial implementation.
                     # Without a factor of 1/1000, the VB term hurts the MSE term.
-                    terms["vb"] *= self.num_timesteps / 1000.0
+                    terms["vb_loss"] *= self.num_timesteps / 1000.0
 
             target = {
                 ModelMeanType.PREVIOUS_X: self.q_posterior_mean_variance(
@@ -776,11 +776,11 @@ class GaussianDiffusion:
                 ModelMeanType.EPSILON: noise,
             }[self.model_mean_type]
             assert model_output.shape == target.shape == x_start.shape
-            terms["mse"] = mean_flat((target - model_output) ** 2)
-            if "vb" in terms:
-                terms["loss"] = terms["mse"] + terms["vb"]
+            terms["mse_loss"] = mean_flat((target - model_output) ** 2)
+            if "vb_loss" in terms:
+                terms["loss"] = terms["mse_loss"] + terms["vb_loss"]
             else:
-                terms["loss"] = terms["mse"]
+                terms["loss"] = terms["mse_loss"]
         else:
             raise NotImplementedError(self.loss_type)
 
@@ -852,9 +852,9 @@ class GaussianDiffusion:
         return {
             "total_bpd": total_bpd,
             "prior_bpd": prior_bpd,
-            "vb": vb,
+            "vb_loss": vb,
             "xstart_mse": xstart_mse,
-            "mse": mse,
+            "mse_loss": mse,
         }
 
 

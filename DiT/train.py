@@ -28,11 +28,11 @@ import argparse
 import logging
 import os
 import wandb
-
 from models import DiT_models
 from multi_scale_dit_model import MultiScaleDiT_models
 from diffusion import create_diffusion
 from diffusers.models import AutoencoderKL
+from cosmos_tokenizer.image_lib import ImageTokenizer
 
 
 #################################################################################
@@ -180,6 +180,7 @@ def main(args):
     model = model_factories[args.model](
         input_size=latent_size,
         num_classes=args.num_classes,
+        in_channels=16 if args.use_cosmos else 4,  # hard coded in channels
         **additional_model_kwargs
     )
     # Note that parameter initialization is done within the DiT constructor
@@ -191,16 +192,22 @@ def main(args):
         model = model.to(device)
     diffusion = create_diffusion(timestep_respacing="", use_multi_scale=args.use_multi_scale,
                                  patch_nums=args.patch_nums)  # default: 1000 steps, linear noise schedule
-    vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
+    if args.use_cosmos:
+        model_name = "Cosmos-Tokenizer-CI8x8"
+        vae_encoder = ImageTokenizer(checkpoint_enc=f'pretrained_ckpts/{model_name}/encoder.jit').to(device)
+        vae_decoder = ImageTokenizer(checkpoint_dec=f'pretrained_ckpts/{model_name}/decoder.jit').to(device)
+    else:
+        vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-{args.vae}").to(device)
+        logger.info(f"VAE Parameters: {sum(p.numel() for p in vae.parameters()):,}")    
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
-    logger.info(f"VAE Parameters: {sum(p.numel() for p in vae.parameters()):,}")    
 
     if not args.single_card:
         if rank == 0:
             # Choose parameters for logging image samples
             sample_class_labels = [2, 4, 8, 16, 32, 64]
             sample_n = len(sample_class_labels)
-            sample_z = torch.randn(sample_n, 4, latent_size, latent_size, device=device)
+            in_channel = 16 if args.use_cosmos else 4
+            sample_z = torch.randn(sample_n, in_channel, latent_size, latent_size, device=device)
             sample_y = torch.tensor(sample_class_labels, device=device)
             # Setup classifier-free guidance:
             sample_z = torch.cat([sample_z, sample_z], 0)
@@ -260,7 +267,11 @@ def main(args):
             y = y.to(device)
             with torch.no_grad():
                 # Map input images to latent space + normalize latents:
-                x = vae.encode(x).latent_dist.sample().mul_(0.18215)
+                if args.use_cosmos:
+                    (latent, ) = vae_encoder.encode(x)
+                    x = latent.mul_(0.18215)
+                else:
+                    x = vae.encode(x).latent_dist.sample().mul_(0.18215)
             t = torch.randint(0, diffusion.num_timesteps, (x.shape[0],), device=device)
             model_kwargs = dict(y=y)
             loss_dict = diffusion.training_losses(model, x, t, model_kwargs)
@@ -294,7 +305,7 @@ def main(args):
                     
                     average_losses[loss_name] = avg_val
 
-                logger.info(f"(step={train_steps:07d}) Train Loss: {average_losses.get('loss', 0):.4f}, MSE Loss: {average_losses.get('mse', 0):.4f}, VB Loss: {average_losses.get('vb', 0):.4f}, Train Steps/Sec: {steps_per_sec:.2f}")
+                logger.info(f"(step={train_steps:07d}) Train Loss: {average_losses.get('loss', 0):.4f}, MSE Loss: {average_losses.get('mse_loss', 0):.4f}, VB Loss: {average_losses.get('vb_loss', 0):.4f}, Train Steps/Sec: {steps_per_sec:.2f}")
                 # Reset monitoring variables:
                 running_losses = dict()
                 log_steps = 0
@@ -305,25 +316,26 @@ def main(args):
                         'epoch': epoch
                     }
                     # Patch for compatibility with baseline
-                    average_losses['train_loss'] = average_losses['loss']
-                    average_losses['mse_loss'] = average_losses['mse']
-                    average_losses['vb_loss'] = average_losses['vb']
                     step_log.update(average_losses)
             
             # Log Image samples
             if train_steps % args.sample_every == 1:
-                if not args.single_card and rank == 0:
-                    # Sample images:
-                    samples = diffusion.p_sample_loop(
-                        ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
-                    samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
-                    samples = vae.decode(samples / 0.18215).sample
+                if not args.single_card:
+                    if rank == 0:
+                        # Sample images:
+                        samples = diffusion.p_sample_loop(
+                            ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
+                        samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
+                        if args.use_cosmos:
+                            samples = vae_decoder.decode(samples.to(torch.bfloat16) / 0.18215)
+                        else:
+                            samples = vae.decode(samples / 0.18215).sample
 
-                    # Borrowed from torchvision.utils.save_image
-                    grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
-                    ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
-                    step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
-                dist.barrier()
+                        # Borrowed from torchvision.utils.save_image
+                        grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
+                        ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
+                        step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
+                    dist.barrier()
 
             # Log to wandb
             if wandb_run is not None and len(step_log) > 0:
@@ -332,7 +344,7 @@ def main(args):
                 step_log = dict()
 
             # Save DiT checkpoint:
-            if train_steps % args.ckpt_every == 1:
+            if train_steps % args.ckpt_every == 0:
                 if not args.single_card and rank == 0:
                     checkpoint = {
                         "model": model_module.state_dict(),
@@ -373,5 +385,6 @@ if __name__ == "__main__":
     parser.add_argument("--single-card", action="store_true", help="Run on a single GPU")
     parser.add_argument("--use-multi-scale", action="store_true", help="Use a multi-scale DiT")
     parser.add_argument("--use-wandb", action="store_true", help="Log run to wandb")
+    parser.add_argument("--use-cosmos", action="store_true", help="Use COsmos tokenizer")
     args = parser.parse_args()
     main(args)
