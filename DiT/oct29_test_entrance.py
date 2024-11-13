@@ -18,9 +18,10 @@ latent_size = int(image_size) // 8
 
 result_folder_root = "results/003-DiT-B-4/"
 epoch = '0225000'
-model_path = os.path.join(result_folder_root, f"checkpoints/{epoch}.pt") # old one  "DiT-XL-2-{image_size}x{image_size}.pt"
-# model_path = os.path.join(result_folder_root, "checkpoints/0090000.pt") # old one  "DiT-XL-2-{image_size}x{image_size}.pt"
-model_name = DiT_B_4 # DiT_XL_2
+# model_path = os.path.join(result_folder_root, f"checkpoints/{epoch}.pt") # old one  "DiT-XL-2-{image_size}x{image_size}.pt"
+model_path = os.path.join("pretrained_ckpts/DiT-XL-2-256x256.pt")
+model_name = DiT_XL_2 # DiT_XL_2
+# model_name = DiT_B_4 # DiT_XL_2
 image_save_folder = os.path.join(result_folder_root, "samples")
 os.makedirs(image_save_folder, exist_ok=True)
 
