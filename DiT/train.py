@@ -201,19 +201,20 @@ def main(args):
         logger.info(f"VAE Parameters: {sum(p.numel() for p in vae.parameters()):,}")    
     logger.info(f"DiT Parameters: {sum(p.numel() for p in model.parameters()):,}")
 
+    if args.single_card or rank == 0:
+        # Choose parameters for logging image samples
+        torch.manual_seed(5)
+        sample_class_labels = [0, 4, 5, 59, 71, 24, 88, 28]
+        sample_n = len(sample_class_labels)
+        in_channel = 16 if args.use_cosmos else 4
+        sample_z = torch.randn(sample_n, in_channel, latent_size, latent_size, device=device)
+        sample_y = torch.tensor(sample_class_labels, device=device)
+        # Setup classifier-free guidance:
+        sample_z = torch.cat([sample_z, sample_z], 0)
+        y_null = torch.tensor([args.num_classes] * sample_n, device=device)
+        sample_y = torch.cat([sample_y, y_null], 0)
+        sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0)
     if not args.single_card:
-        if rank == 0:
-            # Choose parameters for logging image samples
-            sample_class_labels = [2, 4, 8, 16, 32, 64]
-            sample_n = len(sample_class_labels)
-            in_channel = 16 if args.use_cosmos else 4
-            sample_z = torch.randn(sample_n, in_channel, latent_size, latent_size, device=device)
-            sample_y = torch.tensor(sample_class_labels, device=device)
-            # Setup classifier-free guidance:
-            sample_z = torch.cat([sample_z, sample_z], 0)
-            y_null = torch.tensor([args.num_classes] * sample_n, device=device)
-            sample_y = torch.cat([sample_y, y_null], 0)
-            sample_model_kwargs = dict(y=sample_y, cfg_scale=4.0)
         dist.barrier()
 
     # Setup optimizer (we used default Adam betas=(0.9, 0.999) and a constant learning rate of 1e-4 in our paper):
@@ -332,7 +333,7 @@ def main(args):
                             samples = vae.decode(samples / 0.18215).sample
 
                         # Borrowed from torchvision.utils.save_image
-                        grid = make_grid(samples, nrow=3, normalize=True, value_range=(-1, 1))
+                        grid = make_grid(samples, nrow=4, normalize=True, value_range=(-1, 1))
                         ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
                         step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
                     dist.barrier()
