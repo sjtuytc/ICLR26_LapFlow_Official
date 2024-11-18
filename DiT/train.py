@@ -33,11 +33,13 @@ from multi_scale_dit_model import MultiScaleDiT_models
 from diffusion import create_diffusion
 from diffusers.models import AutoencoderKL
 from cosmos_tokenizer.image_lib import ImageTokenizer
+from download import find_model
 
 
 #################################################################################
 #                             Training Helper Functions                         #
 #################################################################################
+
 @torch.no_grad()
 def update_ema(ema_model, model, decay=0.9999):
     """
@@ -183,6 +185,13 @@ def main(args):
         in_channels=16 if args.use_cosmos else 4,  # hard coded in channels
         **additional_model_kwargs
     )
+    
+    # load model
+    if len(args.load_pretrained) > 0:
+        state_dict = find_model(args.load_pretrained)
+        model.load_state_dict(state_dict)
+        logger.info(f"Loaded model from {args.load_pretrained}")
+
     # Note that parameter initialization is done within the DiT constructor
     ema = deepcopy(model).to(device)  # Create an EMA of the model for use after training
     requires_grad(ema, False)
@@ -372,6 +381,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-path", type=str, required=True)
     parser.add_argument("--results-dir", type=str, default="results")
+    parser.add_argument("--load_pretrained", type=str, default="")
     parser.add_argument("--model", type=str, choices=list(model_factories.keys()), required=True)
     parser.add_argument("--image-size", type=int, choices=[256, 512], default=256)
     parser.add_argument("--num-classes", type=int, default=1000)
