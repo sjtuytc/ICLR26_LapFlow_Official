@@ -381,7 +381,7 @@ class PyramidDiTForVideoGeneration:
         """
         add the noise for each pyramidal stage, used for AR video training with temporal pyramid
         Params:
-            latent_list: [low_res, mid_res, high_res] The vae latents of all stages
+            latents_list: [low_res, mid_res, high_res] The vae latents of all stages
             sample_ratios: The proportion of each stage in the training batch
         """
         stages = len(self.stages)
@@ -475,7 +475,6 @@ class PyramidDiTForVideoGeneration:
                 logit_std=1.0,
                 mode_scale=1.29,
             )
-
             indices = (u * training_steps).long()   # Totally 1000 training steps per stage
             indices = indices.clamp(0, training_steps-1)
             timesteps = self.scheduler.timesteps_per_stage[i_s][indices].to(device=device)

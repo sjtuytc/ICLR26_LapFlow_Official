@@ -541,3 +541,59 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
         output = self.split_output(hidden_states, hidden_length, temps, heights, widths, trainable_token_list)
 
         return output
+    
+
+if __name__ == "__main__":
+    # running by python -m pyramid_dit.flux_modules.modeling_pyramid_flux
+    model_path = 'pretrained_models/pyramid_flow_flux_model/diffusion_transformer_image'
+    model_dtype = torch.bfloat16
+    use_gradient_checkpointing = False
+    gradient_checkpointing_ratio = 0.6
+    use_flash_attn = False
+    use_temporal_causal = True
+    interp_condition_pos = True
+    device = "cuda"
+    dit = PyramidFluxTransformer.from_pretrained(
+            model_path, torch_dtype=model_dtype,
+            use_gradient_checkpointing=use_gradient_checkpointing, 
+            gradient_checkpointing_ratio=gradient_checkpointing_ratio,
+            use_flash_attn=use_flash_attn, use_temporal_causal=use_temporal_causal,
+            interp_condition_pos=interp_condition_pos, axes_dims_rope=[16, 24, 24],
+        ).to(device)
+    
+    # init from scratch
+    # dit = PyramidFluxTransformer(patch_size=refer_dit.patch_size, in_channels=refer_dit.out_channels, 
+    #         num_layers=3, num_single_layers=3, 
+    #         attention_head_dim=refer_dit.config.attention_head_dim, 
+    #         num_attention_heads=refer_dit.config.num_attention_heads, 
+    #         joint_attention_dim=refer_dit.config.joint_attention_dim, 
+    #         pooled_projection_dim=refer_dit.config.pooled_projection_dim, 
+    #         axes_dims_rope=refer_dit.config.axes_dims_rope, 
+    #         use_flash_attn=refer_dit.use_flash_attn, 
+    #         use_temporal_causal=refer_dit.use_temporal_causal, 
+    #         interp_condition_pos=refer_dit.interp_condition_pos, 
+    #         use_gradient_checkpointing= refer_dit.gradient_checkpointing, 
+    #         gradient_checkpointing_ratio= refer_dit.gradient_checkpointing_ratio)
+    print("model built")
+    # Initialize inputs to the model as Gaussian noises
+    batch_size = 2
+    channels = 16
+    temp = 1
+    height = 32
+    width = 32
+
+    sample = [[torch.randn((batch_size, channels, temp, height, width), dtype=model_dtype).to(device)]]
+    encoder_hidden_states = torch.randn(batch_size, 128, 4096, dtype=model_dtype).to(device)
+    encoder_attention_mask = torch.ones(batch_size, 128, dtype=model_dtype).to(device)
+    pooled_projections = torch.randn(batch_size, 768, dtype=model_dtype).to(device)
+    timestep_ratio = torch.randint(0, 1000, (batch_size,), dtype=torch.long).to(device)
+
+    model_output = dit(
+        sample=sample,
+        encoder_hidden_states=encoder_hidden_states,
+        encoder_attention_mask=encoder_attention_mask,
+        pooled_projections=pooled_projections,
+        timestep_ratio=timestep_ratio,
+    )
+
+    print("Model output shape:", [o.shape for o in model_output])
