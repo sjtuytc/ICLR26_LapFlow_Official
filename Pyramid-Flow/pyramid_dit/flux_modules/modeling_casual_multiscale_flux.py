@@ -13,7 +13,6 @@ from diffusers.utils import is_torch_version
 from .modeling_normalization import AdaLayerNormContinuous
 from .modeling_embedding import CombinedTimestepGuidanceTextProjEmbeddings, CombinedTimestepTextProjEmbeddings
 from .modeling_flux_block import FluxTransformerBlock, FluxSingleTransformerBlock
-from .modeling_casual_multiscale_flux import rope, EmbedND
 from trainer_misc import (
     is_sequence_parallel_initialized,
     get_sequence_parallel_group,
@@ -21,9 +20,10 @@ from trainer_misc import (
     get_sequence_parallel_rank,
     all_to_all,
 )
+from .modeling_pyramid_flux import rope, EmbedND
 
 
-class PyramidFluxTransformer(ModelMixin, ConfigMixin):
+class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
     """
     The Transformer model introduced in Flux.
 
@@ -59,9 +59,13 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
         interp_condition_pos: bool = True,
         use_gradient_checkpointing: bool = False,
         gradient_checkpointing_ratio: float = 0.6,
+        use_casual_mask: bool = False,
+        use_residual: bool = False,
     ):
         super().__init__()
         self.out_channels = in_channels
+        self.use_casual_mask = use_casual_mask
+        self.use_residual = use_residual
         self.inner_dim = self.config.num_attention_heads * self.config.attention_head_dim
 
         self.pos_embed = EmbedND(dim=self.inner_dim, theta=10000, axes_dim=axes_dims_rope)
@@ -150,10 +154,10 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
 
     @torch.no_grad()
     def _prepare_image_ids(self, batch_size, temp, height, width, train_height, train_width, device, start_time_stamp=0):
-        latent_image_ids = torch.zeros(temp, height, width, 3)
+        latent_image_ids_B_TxHxW_3 = torch.zeros(temp, height, width, 3)
 
         # Temporal Rope
-        latent_image_ids[..., 0] = latent_image_ids[..., 0] + torch.arange(start_time_stamp, start_time_stamp + temp)[:, None, None]
+        latent_image_ids_B_TxHxW_3[..., 0] = latent_image_ids_B_TxHxW_3[..., 0] + torch.arange(start_time_stamp, start_time_stamp + temp)[:, None, None]
 
         # height Rope
         if height != train_height:
@@ -161,7 +165,7 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
         else:
             height_pos = torch.arange(train_height).float()
 
-        latent_image_ids[..., 1] = latent_image_ids[..., 1] + height_pos[None, :, None]
+        latent_image_ids_B_TxHxW_3[..., 1] = latent_image_ids_B_TxHxW_3[..., 1] + height_pos[None, :, None]
 
         # width rope
         if width != train_width:
@@ -169,101 +173,101 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
         else:
             width_pos = torch.arange(train_width).float()
 
-        latent_image_ids[..., 2] = latent_image_ids[..., 2] + width_pos[None, None, :]
+        latent_image_ids_B_TxHxW_3[..., 2] = latent_image_ids_B_TxHxW_3[..., 2] + width_pos[None, None, :]
 
-        latent_image_ids = latent_image_ids[None, :].repeat(batch_size, 1, 1, 1, 1)
-        latent_image_ids = rearrange(latent_image_ids, 'b t h w c -> b (t h w) c')
+        latent_image_ids_B_TxHxW_3 = latent_image_ids_B_TxHxW_3[None, :].repeat(batch_size, 1, 1, 1, 1)
+        latent_image_ids_B_TxHxW_3 = rearrange(latent_image_ids_B_TxHxW_3, 'b t h w c -> b (t h w) c')
 
-        return latent_image_ids.to(device=device)
+        return latent_image_ids_B_TxHxW_3.to(device=device)
 
     @torch.no_grad()
-    def _prepare_pyramid_image_ids(self, sample, batch_size, device):
-        image_ids_list = []
+    def _prepare_pyramid_image_ids(self, sample_S1BCTHW, batch_size, device):
+        image_ids_list_SB_TxHxW_3 = []
 
-        for i_b, sample_ in enumerate(sample):
-            if not isinstance(sample_, list):
-                sample_ = [sample_]
+        for i_b, sample_1BCTHW in enumerate(sample_S1BCTHW):
+            if not isinstance(sample_1BCTHW, list):
+                sample_1BCTHW = [sample_1BCTHW]
 
-            cur_image_ids = []
+            cur_image_ids_B_TxHxW_3 = []
             start_time_stamp = 0
 
-            train_height = sample_[-1].shape[-2] // self.patch_size
-            train_width = sample_[-1].shape[-1] // self.patch_size
+            train_height = sample_1BCTHW[-1].shape[-2] // self.patch_size
+            train_width = sample_1BCTHW[-1].shape[-1] // self.patch_size
 
-            for clip_ in sample_:
+            for clip_ in sample_1BCTHW:
                 _, _, temp, height, width = clip_.shape
                 height = height // self.patch_size
                 width = width // self.patch_size
-                cur_image_ids.append(self._prepare_image_ids(batch_size, temp, height, width, train_height, train_width, device, start_time_stamp=start_time_stamp))
+                cur_image_ids_B_TxHxW_3.append(self._prepare_image_ids(batch_size, temp, height, width, train_height, train_width, device, start_time_stamp=start_time_stamp))
                 start_time_stamp += temp
 
-            cur_image_ids = torch.cat(cur_image_ids, dim=1)
-            image_ids_list.append(cur_image_ids)
+            cur_image_ids_B_TxHxW_3 = torch.cat(cur_image_ids_B_TxHxW_3, dim=1)
+            image_ids_list_SB_TxHxW_3.append(cur_image_ids_B_TxHxW_3)
 
-        return image_ids_list
+        return image_ids_list_SB_TxHxW_3
 
-    def merge_input(self, sample, encoder_hidden_length, encoder_attention_mask):
+    def merge_input(self, sample_S1BCTHW, encoder_hidden_length, encoder_attention_mask_BN):
         """
             Merge the input video with different resolutions into one sequence
             Sample: From low resolution to high resolution
         """
-        if isinstance(sample[0], list):
-            device = sample[0][-1].device
-            pad_batch_size = sample[0][-1].shape[0]
+        if isinstance(sample_S1BCTHW[0], list):
+            device = sample_S1BCTHW[0][-1].device
+            pad_batch_size = sample_S1BCTHW[0][-1].shape[0]
         else:
-            device = sample[0].device
-            pad_batch_size = sample[0].shape[0]
+            device = sample_S1BCTHW[0].device
+            pad_batch_size = sample_S1BCTHW[0].shape[0]
 
-        num_stages = len(sample)
-        height_list = [];width_list = [];temp_list = []
-        trainable_token_list = []
+        num_stages = len(sample_S1BCTHW)
+        height_list_S = [];width_list_S = [];temp_list_S = []
+        trainable_token_list_S = []
 
-        for i_b, sample_ in enumerate(sample):
-            if isinstance(sample_, list):
-                sample_ = sample_[-1]
-            _, _, temp, height, width = sample_.shape
+        for i_b, sample_1BCTHW in enumerate(sample_S1BCTHW):
+            if isinstance(sample_1BCTHW, list):  # take the last one
+                sample_1BCTHW = sample_1BCTHW[-1]
+            _, _, temp, height, width = sample_1BCTHW.shape
             height = height // self.patch_size
             width = width // self.patch_size
-            temp_list.append(temp)
-            height_list.append(height)
-            width_list.append(width)
-            trainable_token_list.append(height * width * temp)
+            temp_list_S.append(temp)
+            height_list_S.append(height)
+            width_list_S.append(width)
+            trainable_token_list_S.append(height * width * temp)
 
         # prepare the RoPE IDs, 
-        image_ids_list = self._prepare_pyramid_image_ids(sample, pad_batch_size, device)
-        text_ids = torch.zeros(pad_batch_size, encoder_attention_mask.shape[1], 3).to(device=device)
-        input_ids_list = [torch.cat([text_ids, image_ids], dim=1) for image_ids in image_ids_list]
-        image_rotary_emb = [self.pos_embed(input_ids) for input_ids in input_ids_list]  # [bs, seq_len, 1, head_dim // 2, 2, 2]
+        image_ids_list_SB_TxHxW_3 = self._prepare_pyramid_image_ids(sample_S1BCTHW, pad_batch_size, device)
+        text_ids_BN3 = torch.zeros(pad_batch_size, encoder_attention_mask_BN.shape[1], 3).to(device=device)
+        input_ids_list_SBN3 = [torch.cat([text_ids_BN3, image_ids_B_TxHxW_3], dim=1) for image_ids_B_TxHxW_3 in image_ids_list_SB_TxHxW_3]
+        image_rotary_emb_SBN1D22 = [self.pos_embed(input_ids_BN3) for input_ids_BN3 in input_ids_list_SBN3]  # [bs, seq_len, 1, head_dim // 2, 2, 2]
 
         if is_sequence_parallel_initialized():
             sp_group = get_sequence_parallel_group()
             sp_group_size = get_sequence_parallel_world_size()
             concat_output = True if self.training else False
-            image_rotary_emb = [all_to_all(x_.repeat(1, 1, sp_group_size, 1, 1, 1), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output) for x_ in image_rotary_emb]
-            input_ids_list = [all_to_all(input_ids.repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output) for input_ids in input_ids_list]
+            image_rotary_emb_SBN1D22 = [all_to_all(x_.repeat(1, 1, sp_group_size, 1, 1, 1), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output) for x_ in image_rotary_emb_SBN1D22]
+            input_ids_list_SBN3 = [all_to_all(input_ids.repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output) for input_ids in input_ids_list_SBN3]
 
-        hidden_states, hidden_length = [], []
+        hidden_states_SBND, hidden_length_S = [], []
     
-        for sample_ in sample:
-            video_tokens = []
+        for sample_1BCTHW in sample_S1BCTHW:
+            video_tokens_BND = []
 
-            for each_latent in sample_:
+            for each_latent in sample_1BCTHW:
                 each_latent = rearrange(each_latent, 'b c t h w -> b t h w c')
                 each_latent = rearrange(each_latent, 'b t (h p1) (w p2) c -> b (t h w) (p1 p2 c)', p1=self.patch_size, p2=self.patch_size)
-                video_tokens.append(each_latent)
+                video_tokens_BND.append(each_latent)
 
-            video_tokens = torch.cat(video_tokens, dim=1)
-            video_tokens = self.x_embedder(video_tokens)
-            hidden_states.append(video_tokens)
-            hidden_length.append(video_tokens.shape[1])
+            video_tokens_BND = torch.cat(video_tokens_BND, dim=1)
+            video_tokens_BND = self.x_embedder(video_tokens_BND)
+            hidden_states_SBND.append(video_tokens_BND)
+            hidden_length_S.append(video_tokens_BND.shape[1])
 
         # prepare the attention mask
         if self.use_flash_attn:
-            attention_mask = None
+            attention_mask_SB1NN = None
             indices_list = []
-            for i_p, length in enumerate(hidden_length):
-                pad_attention_mask = torch.ones((pad_batch_size, length), dtype=encoder_attention_mask.dtype).to(device)
-                pad_attention_mask = torch.cat([encoder_attention_mask[i_p::num_stages], pad_attention_mask], dim=1)
+            for scale_id, length in enumerate(hidden_length_S):
+                pad_attention_mask = torch.ones((pad_batch_size, length), dtype=encoder_attention_mask_BN.dtype).to(device)
+                pad_attention_mask = torch.cat([encoder_attention_mask_BN[scale_id::num_stages], pad_attention_mask], dim=1)
                 
                 if is_sequence_parallel_initialized():
                     sp_group = get_sequence_parallel_group()
@@ -280,42 +284,42 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
                         'seqlens_in_batch': seqlens_in_batch,
                     }
                 )
-            encoder_attention_mask = indices_list
+            encoder_attention_mask_BN = indices_list
         else:
-            assert encoder_attention_mask.shape[1] == encoder_hidden_length
-            real_batch_size = encoder_attention_mask.shape[0]
+            assert encoder_attention_mask_BN.shape[1] == encoder_hidden_length  # this is N
+            real_batch_size = encoder_attention_mask_BN.shape[0]
 
             # prepare text ids
-            text_ids = torch.arange(1, real_batch_size + 1, dtype=encoder_attention_mask.dtype).unsqueeze(1).repeat(1, encoder_hidden_length)
-            text_ids = text_ids.to(device)
-            text_ids[encoder_attention_mask == 0] = 0
+            text_ids_BN = torch.arange(1, real_batch_size + 1, dtype=encoder_attention_mask_BN.dtype).unsqueeze(1).repeat(1, encoder_hidden_length)
+            text_ids_BN = text_ids_BN.to(device)
+            text_ids_BN[encoder_attention_mask_BN == 0] = 0
 
             # prepare image ids
-            image_ids = torch.arange(1, real_batch_size + 1, dtype=encoder_attention_mask.dtype).unsqueeze(1).repeat(1, max(hidden_length))
-            image_ids = image_ids.to(device)
-            image_ids_list = []
-            for i_p, length in enumerate(hidden_length):
-                image_ids_list.append(image_ids[i_p::num_stages][:, :length])
+            image_ids_BN = torch.arange(1, real_batch_size + 1, dtype=encoder_attention_mask_BN.dtype).unsqueeze(1).repeat(1, max(hidden_length_S))
+            image_ids_BN = image_ids_BN.to(device)
+            image_ids_list_SBN = []
+            for scale_id, length in enumerate(hidden_length_S):
+                image_ids_list_SBN.append(image_ids_BN[:, :length])
 
             if is_sequence_parallel_initialized():
                 sp_group = get_sequence_parallel_group()
                 sp_group_size = get_sequence_parallel_world_size()
                 concat_output = True if self.training else False
-                text_ids = all_to_all(text_ids.unsqueeze(2).repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output).squeeze(2)
-                image_ids_list = [all_to_all(image_ids_.unsqueeze(2).repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output).squeeze(2) for image_ids_ in image_ids_list]
+                text_ids_BN = all_to_all(text_ids_BN.unsqueeze(2).repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output).squeeze(2)
+                image_ids_list_SBN = [all_to_all(image_ids_.unsqueeze(2).repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output).squeeze(2) for image_ids_ in image_ids_list_SB_TxHxW_3]
             
-            attention_mask = []
-            for i_p in range(len(hidden_length)):
-                image_ids = image_ids_list[i_p]
-                token_ids = torch.cat([text_ids[i_p::num_stages], image_ids], dim=1)
-                stage_attention_mask = rearrange(token_ids, 'b i -> b 1 i 1') == rearrange(token_ids, 'b j -> b 1 1 j')  # [bs, 1, q_len, k_len]
-                if self.use_temporal_causal:
-                    input_order_ids = input_ids_list[i_p][:,:,0]
+            attention_mask_SB1NN = []
+            for scale_id in range(len(hidden_length_S)):
+                image_ids_BN = image_ids_list_SBN[scale_id]
+                token_ids_BN = torch.cat([text_ids_BN, image_ids_BN], dim=1)
+                stage_attention_mask_B1NN = rearrange(token_ids_BN, 'b i -> b 1 i 1') == rearrange(token_ids_BN, 'b j -> b 1 1 j')  # [bs, 1, q_len, k_len]
+                if self.use_temporal_causal:  # todo: check this when usinng temporal thing
+                    input_order_ids = input_ids_list_SBN3[scale_id][:,:,0]
                     temporal_causal_mask = rearrange(input_order_ids, 'b i -> b 1 i 1') >= rearrange(input_order_ids, 'b j -> b 1 1 j')
-                    stage_attention_mask = stage_attention_mask & temporal_causal_mask
-                attention_mask.append(stage_attention_mask)
+                    stage_attention_mask_B1NN = stage_attention_mask_B1NN & temporal_causal_mask
+                attention_mask_SB1NN.append(stage_attention_mask_B1NN)
 
-        return hidden_states, hidden_length, temp_list, height_list, width_list, trainable_token_list, encoder_attention_mask, attention_mask, image_rotary_emb
+        return hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S, encoder_attention_mask_BN, attention_mask_SB1NN, image_rotary_emb_SBN1D22
 
     def split_output(self, batch_hidden_states, hidden_length, temps, heights, widths, trainable_token_list):
         # To split the hidden states
@@ -357,19 +361,19 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
 
     def forward(
         self,
-        sample: torch.FloatTensor, # [num_stages]
-        encoder_hidden_states: torch.Tensor = None,
-        encoder_attention_mask: torch.FloatTensor = None,
-        pooled_projections: torch.Tensor = None,
-        timestep_ratio: torch.LongTensor = None,
+        sample_S1BCTHW: torch.FloatTensor,
+        encoder_hidden_states_BND: torch.Tensor,
+        encoder_attention_mask_BN: torch.FloatTensor,
+        pooled_projections_BD: torch.Tensor,
+        timestep_ratio_B: torch.LongTensor,
     ):
-        temb = self.time_text_embed(timestep_ratio, pooled_projections)
-        encoder_hidden_states = self.context_embedder(encoder_hidden_states)
-        encoder_hidden_length = encoder_hidden_states.shape[1]
+        temb = self.time_text_embed(timestep_ratio_B, pooled_projections_BD)
+        encoder_hidden_states_BND = self.context_embedder(encoder_hidden_states_BND)
+        encoder_hidden_length_B = encoder_hidden_states_BND.shape[1]
 
         # Get the input sequence
-        hidden_states, hidden_length, temps, heights, widths, trainable_token_list, encoder_attention_mask, attention_mask, \
-                image_rotary_emb = self.merge_input(sample, encoder_hidden_length, encoder_attention_mask)
+        hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S, encoder_attention_mask_BN, attention_mask_SB1NN, \
+                image_rotary_emb_SBN1D22 = self.merge_input(sample_S1BCTHW, encoder_hidden_length_B, encoder_attention_mask_BN)
         
         # split the long latents if necessary
         if is_sequence_parallel_initialized():
@@ -379,19 +383,19 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
             
             # sync the input hidden states
             batch_hidden_states = []
-            for i_p, hidden_states_ in enumerate(hidden_states):
+            for i_p, hidden_states_ in enumerate(hidden_states_SBND):
                 assert hidden_states_.shape[1] % sp_group_size == 0, "The sequence length should be divided by sequence parallel size"
                 hidden_states_ = all_to_all(hidden_states_, sp_group, sp_group_size, scatter_dim=1, gather_dim=0, concat_output=concat_output)
-                hidden_length[i_p] = hidden_length[i_p] // sp_group_size
+                hidden_length_S[i_p] = hidden_length_S[i_p] // sp_group_size
                 batch_hidden_states.append(hidden_states_)
 
             # sync the encoder hidden states
-            hidden_states = torch.cat(batch_hidden_states, dim=1)
-            encoder_hidden_states = all_to_all(encoder_hidden_states, sp_group, sp_group_size, scatter_dim=1, gather_dim=0, concat_output=concat_output)
+            hidden_states_SBND = torch.cat(batch_hidden_states, dim=1)
+            encoder_hidden_states_BND = all_to_all(encoder_hidden_states_BND, sp_group, sp_group_size, scatter_dim=1, gather_dim=0, concat_output=concat_output)
             temb = all_to_all(temb.unsqueeze(1).repeat(1, sp_group_size, 1), sp_group, sp_group_size, scatter_dim=1, gather_dim=0, concat_output=concat_output)
             temb = temb.squeeze(1)
         else:
-            hidden_states = torch.cat(hidden_states, dim=1)
+            hidden_states_SBND = torch.cat(hidden_states_SBND, dim=1)
 
         for index_block, block in enumerate(self.transformer_blocks):
             if self.training and self.gradient_checkpointing and (index_block <= int(len(self.transformer_blocks) * self.gradient_checkpointing_ratio)):
@@ -403,47 +407,47 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
                     return custom_forward
 
                 ckpt_kwargs: Dict[str, Any] = {"use_reentrant": False} if is_torch_version(">=", "1.11.0") else {}
-                encoder_hidden_states, hidden_states = torch.utils.checkpoint.checkpoint(
+                encoder_hidden_states_BND, hidden_states_SBND = torch.utils.checkpoint.checkpoint(
                     create_custom_forward(block),
-                    hidden_states,
-                    encoder_hidden_states,
-                    encoder_attention_mask,
+                    hidden_states_SBND,
+                    encoder_hidden_states_BND,
+                    encoder_attention_mask_BN,
                     temb,
-                    attention_mask,
-                    hidden_length,
-                    image_rotary_emb,
+                    attention_mask_SB1NN,
+                    hidden_length_S,
+                    image_rotary_emb_SBN1D22,
                     **ckpt_kwargs,
                 )
 
             else:
-                encoder_hidden_states, hidden_states = block(
-                    hidden_states=hidden_states,
-                    encoder_hidden_states=encoder_hidden_states,
-                    encoder_attention_mask=encoder_attention_mask,
+                encoder_hidden_states_BND, hidden_states_SBND = block(
+                    hidden_states=hidden_states_SBND,
+                    encoder_hidden_states=encoder_hidden_states_BND,
+                    encoder_attention_mask=encoder_attention_mask_BN,
                     temb=temb,
-                    attention_mask=attention_mask,
-                    hidden_length=hidden_length,
-                    image_rotary_emb=image_rotary_emb,
+                    attention_mask=attention_mask_SB1NN,
+                    hidden_length=hidden_length_S,
+                    image_rotary_emb=image_rotary_emb_SBN1D22,
                 )
 
         # remerge for single attention block
-        num_stages = len(hidden_length)
-        batch_hidden_states = list(torch.split(hidden_states, hidden_length, dim=1))
+        num_stages = len(hidden_length_S)
+        batch_hidden_states = list(torch.split(hidden_states_SBND, hidden_length_S, dim=1))
         concat_hidden_length = []
 
         if is_sequence_parallel_initialized():
             sp_group = get_sequence_parallel_group()
             sp_group_size = get_sequence_parallel_world_size()
-            encoder_hidden_states = all_to_all(encoder_hidden_states, sp_group, sp_group_size, scatter_dim=0, gather_dim=1)
+            encoder_hidden_states_BND = all_to_all(encoder_hidden_states_BND, sp_group, sp_group_size, scatter_dim=0, gather_dim=1)
 
-        for i_p in range(len(hidden_length)):
+        for i_p in range(len(hidden_length_S)):
 
             if is_sequence_parallel_initialized():
                 sp_group = get_sequence_parallel_group()
                 sp_group_size = get_sequence_parallel_world_size()
                 batch_hidden_states[i_p] = all_to_all(batch_hidden_states[i_p], sp_group, sp_group_size, scatter_dim=0, gather_dim=1)
 
-            batch_hidden_states[i_p] = torch.cat([encoder_hidden_states[i_p::num_stages], batch_hidden_states[i_p]], dim=1)
+            batch_hidden_states[i_p] = torch.cat([encoder_hidden_states_BND[i_p::num_stages], batch_hidden_states[i_p]], dim=1)
 
             if is_sequence_parallel_initialized():
                 sp_group = get_sequence_parallel_group()
@@ -452,7 +456,7 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
 
             concat_hidden_length.append(batch_hidden_states[i_p].shape[1])
 
-        hidden_states = torch.cat(batch_hidden_states, dim=1)
+        hidden_states_SBND = torch.cat(batch_hidden_states, dim=1)
 
         for index_block, block in enumerate(self.single_transformer_blocks):
             if self.training and self.gradient_checkpointing and (index_block <= int(len(self.single_transformer_blocks) * self.gradient_checkpointing_ratio)):
@@ -464,28 +468,28 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
                     return custom_forward
 
                 ckpt_kwargs: Dict[str, Any] = {"use_reentrant": False} if is_torch_version(">=", "1.11.0") else {}
-                hidden_states = torch.utils.checkpoint.checkpoint(
+                hidden_states_SBND = torch.utils.checkpoint.checkpoint(
                     create_custom_forward(block),
-                    hidden_states,
+                    hidden_states_SBND,
                     temb,
-                    encoder_attention_mask,
-                    attention_mask,
+                    encoder_attention_mask_BN,
+                    attention_mask_SB1NN,
                     concat_hidden_length,
-                    image_rotary_emb,
+                    image_rotary_emb_SBN1D22,
                     **ckpt_kwargs,
                 )
 
             else:
-                hidden_states = block(
-                    hidden_states=hidden_states,
+                hidden_states_SBND = block(
+                    hidden_states=hidden_states_SBND,
                     temb=temb,
-                    encoder_attention_mask=encoder_attention_mask,      # used for 
-                    attention_mask=attention_mask,
+                    encoder_attention_mask=encoder_attention_mask_BN,      # used for 
+                    attention_mask=attention_mask_SB1NN,
                     hidden_length=concat_hidden_length,
-                    image_rotary_emb=image_rotary_emb,
+                    image_rotary_emb=image_rotary_emb_SBN1D22,
                 )
 
-        batch_hidden_states = list(torch.split(hidden_states, concat_hidden_length, dim=1))
+        batch_hidden_states = list(torch.split(hidden_states_SBND, concat_hidden_length, dim=1))
 
         for i_p in range(len(concat_hidden_length)):
             if is_sequence_parallel_initialized():
@@ -493,18 +497,18 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
                 sp_group_size = get_sequence_parallel_world_size()
                 batch_hidden_states[i_p] = all_to_all(batch_hidden_states[i_p], sp_group, sp_group_size, scatter_dim=0, gather_dim=1)
             
-            batch_hidden_states[i_p] = batch_hidden_states[i_p][:, encoder_hidden_length :, ...]
+            batch_hidden_states[i_p] = batch_hidden_states[i_p][:, encoder_hidden_length_B :, ...]
 
             if is_sequence_parallel_initialized():
                 sp_group = get_sequence_parallel_group()
                 sp_group_size = get_sequence_parallel_world_size()
                 batch_hidden_states[i_p] = all_to_all(batch_hidden_states[i_p], sp_group, sp_group_size, scatter_dim=1, gather_dim=0)
             
-        hidden_states = torch.cat(batch_hidden_states, dim=1)
-        hidden_states = self.norm_out(hidden_states, temb, hidden_length=hidden_length)
-        hidden_states = self.proj_out(hidden_states)
+        hidden_states_SBND = torch.cat(batch_hidden_states, dim=1)
+        hidden_states_SBND = self.norm_out(hidden_states_SBND, temb, hidden_length=hidden_length_S)
+        hidden_states_SBND = self.proj_out(hidden_states_SBND)
 
-        output = self.split_output(hidden_states, hidden_length, temps, heights, widths, trainable_token_list)
+        output = self.split_output(hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S)
 
         return output
     
@@ -516,10 +520,10 @@ if __name__ == "__main__":
     use_gradient_checkpointing = False
     gradient_checkpointing_ratio = 0.6
     use_flash_attn = False
-    use_temporal_causal = True
+    use_temporal_causal = False
     interp_condition_pos = True
     device = "cuda"
-    dit = PyramidFluxTransformer.from_pretrained(
+    dit = MultiscaleCasualFluxTransformer.from_pretrained(
             model_path, torch_dtype=model_dtype,
             use_gradient_checkpointing=use_gradient_checkpointing, 
             gradient_checkpointing_ratio=gradient_checkpointing_ratio,
@@ -547,19 +551,21 @@ if __name__ == "__main__":
     temp = 1
     height = 32
     width = 32
-
-    sample = [[torch.randn((batch_size, channels, temp, height, width), dtype=model_dtype).to(device)]]
-    encoder_hidden_states = torch.randn(batch_size, 128, 4096, dtype=model_dtype).to(device)
-    encoder_attention_mask = torch.ones(batch_size, 128, dtype=model_dtype).to(device)
-    pooled_projections = torch.randn(batch_size, 768, dtype=model_dtype).to(device)
-    timestep_ratio = torch.randint(0, 1000, (batch_size,), dtype=torch.long).to(device)
+    num_stages = 3
+    heights = [height // 4, height // 2, height]
+    widths = [width // 4, width // 2, width]
+    sample_S1BCTHW = [[torch.randn((batch_size, channels, temp, heights[i], widths[i]), dtype=model_dtype).to(device)] for i in range(num_stages)]
+    encoder_hidden_states_BND = torch.randn(batch_size, 128, 4096, dtype=model_dtype).to(device)
+    encoder_attention_mask_BN = torch.ones(batch_size, 128, dtype=model_dtype).to(device)
+    pooled_projections_BD = torch.randn(batch_size, 768, dtype=model_dtype).to(device)
+    timestep_ratio_B = torch.randint(0, 1000, (batch_size,), dtype=torch.long).to(device)
 
     model_output = dit(
-        sample=sample,
-        encoder_hidden_states=encoder_hidden_states,
-        encoder_attention_mask=encoder_attention_mask,
-        pooled_projections=pooled_projections,
-        timestep_ratio=timestep_ratio,
+        sample_S1BCTHW=sample_S1BCTHW,
+        encoder_hidden_states_BND=encoder_hidden_states_BND,
+        encoder_attention_mask_BN=encoder_attention_mask_BN,
+        pooled_projections_BD=pooled_projections_BD,
+        timestep_ratio_B=timestep_ratio_B,
     )
 
     print("Model output shape:", [o.shape for o in model_output])

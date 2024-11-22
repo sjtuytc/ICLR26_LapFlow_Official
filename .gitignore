@@ -37,3 +37,6 @@ DiT/wandb
 DiT/wandb/latest-run
 DiT/wandb/latest-run/*
 DiT/pretrained_ckpts/*
+
+Pyramid-Flow/pretrained_models/*
+Pyramid-Flow/results/*
