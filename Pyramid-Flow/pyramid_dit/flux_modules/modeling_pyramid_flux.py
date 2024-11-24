@@ -264,10 +264,10 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
             trainable_token_list.append(height * width * temp)
 
         # prepare the RoPE IDs, 
-        image_ids_list = self._prepare_pyramid_image_ids(sample, pad_batch_size, device)
-        text_ids = torch.zeros(pad_batch_size, encoder_attention_mask.shape[1], 3).to(device=device)
-        input_ids_list = [torch.cat([text_ids, image_ids], dim=1) for image_ids in image_ids_list]
-        image_rotary_emb = [self.pos_embed(input_ids) for input_ids in input_ids_list]  # [bs, seq_len, 1, head_dim // 2, 2, 2]
+        image_ids_list = self._prepare_pyramid_image_ids(sample, pad_batch_size, device)  # [2, 256, 3]
+        text_ids = torch.zeros(pad_batch_size, encoder_attention_mask.shape[1], 3).to(device=device) # [2, 128, 3]
+        input_ids_list = [torch.cat([text_ids, image_ids], dim=1) for image_ids in image_ids_list] # [2, 384, 3]
+        image_rotary_emb = [self.pos_embed(input_ids) for input_ids in input_ids_list]  # [bs, seq_len, 1, head_dim // 2, 2, 2] [2, 384, 1, 32, 2, 2]
 
         if is_sequence_parallel_initialized():
             sp_group = get_sequence_parallel_group()
@@ -451,13 +451,13 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
 
             else:
                 encoder_hidden_states, hidden_states = block(
-                    hidden_states=hidden_states,
-                    encoder_hidden_states=encoder_hidden_states,
-                    encoder_attention_mask=encoder_attention_mask,
-                    temb=temb,
-                    attention_mask=attention_mask,
-                    hidden_length=hidden_length,
-                    image_rotary_emb=image_rotary_emb,
+                    hidden_states=hidden_states,  # [2, 256, 1920]
+                    encoder_hidden_states=encoder_hidden_states,  # [2, 128, 1920]
+                    encoder_attention_mask=encoder_attention_mask,  # [2, 128]
+                    temb=temb,  # [2, 1920]
+                    attention_mask=attention_mask,  # [2, 1, 384, 384]
+                    hidden_length=hidden_length,  # [256]
+                    image_rotary_emb=image_rotary_emb,  # [2, 384, 1, 32, 2, 2]
                 )
 
         # remerge for single attention block

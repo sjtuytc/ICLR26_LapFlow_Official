@@ -104,6 +104,7 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
         self.proj_out = nn.Linear(self.inner_dim, patch_size * patch_size * self.out_channels, bias=True)
 
         self.gradient_checkpointing = use_gradient_checkpointing
+        assert not self.gradient_checkpointing, "Gradient checkpointing is not supported for now"
         self.gradient_checkpointing_ratio = gradient_checkpointing_ratio
 
         self.use_temporal_causal = use_temporal_causal
@@ -233,18 +234,19 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
             width_list_S.append(width)
             trainable_token_list_S.append(height * width * temp)
 
-        # prepare the RoPE IDs, 
-        image_ids_list_SB_TxHxW_3 = self._prepare_pyramid_image_ids(sample_S1BCTHW, pad_batch_size, device)
-        text_ids_BN3 = torch.zeros(pad_batch_size, encoder_attention_mask_BN.shape[1], 3).to(device=device)
-        input_ids_list_SBN3 = [torch.cat([text_ids_BN3, image_ids_B_TxHxW_3], dim=1) for image_ids_B_TxHxW_3 in image_ids_list_SB_TxHxW_3]
-        image_rotary_emb_SBN1D22 = [self.pos_embed(input_ids_BN3) for input_ids_BN3 in input_ids_list_SBN3]  # [bs, seq_len, 1, head_dim // 2, 2, 2]
+        # prepare the RoPE IDs,  
+        image_ids_list_SB_TxHxW_3 = self._prepare_pyramid_image_ids(sample_S1BCTHW, pad_batch_size, device)  #[2,256,3]
+        text_ids_BN3 = torch.zeros(pad_batch_size, encoder_attention_mask_BN.shape[1], 3).to(device=device) #[2,336,3]
+        image_rotary_emb_BN1D22 = [self.pos_embed(image_ids_B_TxHxW_3) for image_ids_B_TxHxW_3 in image_ids_list_SB_TxHxW_3 + [text_ids_BN3]]  # [bs, seq_len, 1, head_dim // 2, 2, 2]
+        image_rotary_emb_BN1D22 = torch.cat(image_rotary_emb_BN1D22, dim=1)
 
         if is_sequence_parallel_initialized():
             sp_group = get_sequence_parallel_group()
             sp_group_size = get_sequence_parallel_world_size()
             concat_output = True if self.training else False
-            image_rotary_emb_SBN1D22 = [all_to_all(x_.repeat(1, 1, sp_group_size, 1, 1, 1), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output) for x_ in image_rotary_emb_SBN1D22]
+            image_rotary_emb_BN1D22 = [all_to_all(x_.repeat(1, 1, sp_group_size, 1, 1, 1), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output) for x_ in image_rotary_emb_SBN1D22]
             input_ids_list_SBN3 = [all_to_all(input_ids.repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output) for input_ids in input_ids_list_SBN3]
+            raise NotImplementedError("This needs to be re-implemented")
 
         hidden_states_SBND, hidden_length_S = [], []
     
@@ -263,7 +265,7 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
 
         # prepare the attention mask
         if self.use_flash_attn:
-            attention_mask_SB1NN = None
+            attention_mask_B1NN = None
             indices_list = []
             for scale_id, length in enumerate(hidden_length_S):
                 pad_attention_mask = torch.ones((pad_batch_size, length), dtype=encoder_attention_mask_BN.dtype).to(device)
@@ -308,18 +310,13 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
                 text_ids_BN = all_to_all(text_ids_BN.unsqueeze(2).repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output).squeeze(2)
                 image_ids_list_SBN = [all_to_all(image_ids_.unsqueeze(2).repeat(1, 1, sp_group_size), sp_group, sp_group_size, scatter_dim=2, gather_dim=0, concat_output=concat_output).squeeze(2) for image_ids_ in image_ids_list_SB_TxHxW_3]
             
-            attention_mask_SB1NN = []
-            for scale_id in range(len(hidden_length_S)):
-                image_ids_BN = image_ids_list_SBN[scale_id]
-                token_ids_BN = torch.cat([text_ids_BN, image_ids_BN], dim=1)
-                stage_attention_mask_B1NN = rearrange(token_ids_BN, 'b i -> b 1 i 1') == rearrange(token_ids_BN, 'b j -> b 1 1 j')  # [bs, 1, q_len, k_len]
-                if self.use_temporal_causal:  # todo: check this when usinng temporal thing
-                    input_order_ids = input_ids_list_SBN3[scale_id][:,:,0]
-                    temporal_causal_mask = rearrange(input_order_ids, 'b i -> b 1 i 1') >= rearrange(input_order_ids, 'b j -> b 1 1 j')
-                    stage_attention_mask_B1NN = stage_attention_mask_B1NN & temporal_causal_mask
-                attention_mask_SB1NN.append(stage_attention_mask_B1NN)
+            if self.use_temporal_causal:
+                raise NotImplementedError("Temporal causal mask is not implemented yet")
 
-        return hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S, encoder_attention_mask_BN, attention_mask_SB1NN, image_rotary_emb_SBN1D22
+            image_ids_BN = torch.cat(image_ids_list_SBN, dim=-1)
+            token_ids_BN = torch.cat([text_ids_BN, image_ids_BN], dim=1)
+            attention_mask_B1NN = rearrange(token_ids_BN, 'b i -> b 1 i 1') == rearrange(token_ids_BN, 'b j -> b 1 1 j')  # [bs, 1, q_len, k_len]
+        return hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S, encoder_attention_mask_BN, attention_mask_B1NN, image_rotary_emb_BN1D22
 
     def split_output(self, batch_hidden_states, hidden_length, temps, heights, widths, trainable_token_list):
         # To split the hidden states
@@ -367,13 +364,14 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
         pooled_projections_BD: torch.Tensor,
         timestep_ratio_B: torch.LongTensor,
     ):
-        temb = self.time_text_embed(timestep_ratio_B, pooled_projections_BD)
+        temb_BD = self.time_text_embed(timestep_ratio_B, pooled_projections_BD)
         encoder_hidden_states_BND = self.context_embedder(encoder_hidden_states_BND)
         encoder_hidden_length_B = encoder_hidden_states_BND.shape[1]
+        num_stages = len(sample_S1BCTHW)
 
         # Get the input sequence
-        hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S, encoder_attention_mask_BN, attention_mask_SB1NN, \
-                image_rotary_emb_SBN1D22 = self.merge_input(sample_S1BCTHW, encoder_hidden_length_B, encoder_attention_mask_BN)
+        hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S, encoder_attention_mask_BN, attention_mask_B1NN, \
+                image_rotary_emb_BN1D22 = self.merge_input(sample_S1BCTHW, encoder_hidden_length_B, encoder_attention_mask_BN)
         
         # split the long latents if necessary
         if is_sequence_parallel_initialized():
@@ -392,10 +390,16 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
             # sync the encoder hidden states
             hidden_states_SBND = torch.cat(batch_hidden_states, dim=1)
             encoder_hidden_states_BND = all_to_all(encoder_hidden_states_BND, sp_group, sp_group_size, scatter_dim=1, gather_dim=0, concat_output=concat_output)
-            temb = all_to_all(temb.unsqueeze(1).repeat(1, sp_group_size, 1), sp_group, sp_group_size, scatter_dim=1, gather_dim=0, concat_output=concat_output)
-            temb = temb.squeeze(1)
+            temb_BD = all_to_all(temb_BD.unsqueeze(1).repeat(1, sp_group_size, 1), sp_group, sp_group_size, scatter_dim=1, gather_dim=0, concat_output=concat_output)
+            temb_BD = temb_BD.squeeze(1)
         else:
-            hidden_states_SBND = torch.cat(hidden_states_SBND, dim=1)
+            # concatenate across scales
+            hidden_states_BND = torch.cat(hidden_states_SBND, dim=1)
+            encoder_hidden_token_num = encoder_hidden_states_BND.shape[1]
+            bs, hidden_states_token_num, dimension = hidden_states_BND.shape
+            num_tokens = encoder_hidden_token_num + hidden_states_token_num
+            hidden_length_sum = [sum(hidden_length_S)]
+            attention_mask_B1NN = torch.ones(bs, 1, num_tokens, num_tokens, dtype=hidden_states_BND.dtype).to(hidden_states_BND.device)
 
         for index_block, block in enumerate(self.transformer_blocks):
             if self.training and self.gradient_checkpointing and (index_block <= int(len(self.transformer_blocks) * self.gradient_checkpointing_ratio)):
@@ -407,32 +411,32 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
                     return custom_forward
 
                 ckpt_kwargs: Dict[str, Any] = {"use_reentrant": False} if is_torch_version(">=", "1.11.0") else {}
-                encoder_hidden_states_BND, hidden_states_SBND = torch.utils.checkpoint.checkpoint(
+                encoder_hidden_states_BND, hidden_states_BND = torch.utils.checkpoint.checkpoint(
                     create_custom_forward(block),
-                    hidden_states_SBND,
+                    hidden_states_BND,
                     encoder_hidden_states_BND,
                     encoder_attention_mask_BN,
-                    temb,
-                    attention_mask_SB1NN,
-                    hidden_length_S,
-                    image_rotary_emb_SBN1D22,
+                    temb_BD,
+                    attention_mask_B1NN,
+                    hidden_length_sum,
+                    image_rotary_emb_BN1D22,
                     **ckpt_kwargs,
                 )
 
             else:
-                encoder_hidden_states_BND, hidden_states_SBND = block(
-                    hidden_states=hidden_states_SBND,
-                    encoder_hidden_states=encoder_hidden_states_BND,
-                    encoder_attention_mask=encoder_attention_mask_BN,
-                    temb=temb,
-                    attention_mask=attention_mask_SB1NN,
-                    hidden_length=hidden_length_S,
-                    image_rotary_emb=image_rotary_emb_SBN1D22,
+                encoder_hidden_states_BND, hidden_states_BND = block(
+                    hidden_states=hidden_states_BND, # [2, 256, 1920] [2, 336, 1920]
+                    encoder_hidden_states=encoder_hidden_states_BND, # [2, 128, 1920]
+                    encoder_attention_mask=encoder_attention_mask_BN,  # [2, 128]
+                    temb=temb_BD, # [2, 1920]
+                    attention_mask=attention_mask_B1NN,  # [2, 1, 256, 256] [2, 1, 720, 720] 
+                    hidden_length=hidden_length_sum,  # [256] [336]
+                    image_rotary_emb=image_rotary_emb_BN1D22,  # [2, 384=256+128, 1, 32, 2, 1, 1]
                 )
 
         # remerge for single attention block
-        num_stages = len(hidden_length_S)
-        batch_hidden_states = list(torch.split(hidden_states_SBND, hidden_length_S, dim=1))
+        num_stages = len(hidden_length_sum)
+        batch_hidden_states = list(torch.split(hidden_states_BND, hidden_length_sum, dim=1))
         concat_hidden_length = []
 
         if is_sequence_parallel_initialized():
@@ -440,7 +444,7 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
             sp_group_size = get_sequence_parallel_world_size()
             encoder_hidden_states_BND = all_to_all(encoder_hidden_states_BND, sp_group, sp_group_size, scatter_dim=0, gather_dim=1)
 
-        for i_p in range(len(hidden_length_S)):
+        for i_p in range(len(hidden_length_sum)):
 
             if is_sequence_parallel_initialized():
                 sp_group = get_sequence_parallel_group()
@@ -456,7 +460,7 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
 
             concat_hidden_length.append(batch_hidden_states[i_p].shape[1])
 
-        hidden_states_SBND = torch.cat(batch_hidden_states, dim=1)
+        hidden_states_BND = torch.cat(batch_hidden_states, dim=1)
 
         for index_block, block in enumerate(self.single_transformer_blocks):
             if self.training and self.gradient_checkpointing and (index_block <= int(len(self.single_transformer_blocks) * self.gradient_checkpointing_ratio)):
@@ -468,28 +472,28 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
                     return custom_forward
 
                 ckpt_kwargs: Dict[str, Any] = {"use_reentrant": False} if is_torch_version(">=", "1.11.0") else {}
-                hidden_states_SBND = torch.utils.checkpoint.checkpoint(
+                hidden_states_BND = torch.utils.checkpoint.checkpoint(
                     create_custom_forward(block),
-                    hidden_states_SBND,
-                    temb,
+                    hidden_states_BND,
+                    temb_BD,
                     encoder_attention_mask_BN,
-                    attention_mask_SB1NN,
+                    attention_mask_B1NN,
                     concat_hidden_length,
-                    image_rotary_emb_SBN1D22,
+                    image_rotary_emb_BN1D22,
                     **ckpt_kwargs,
                 )
 
             else:
-                hidden_states_SBND = block(
-                    hidden_states=hidden_states_SBND,
-                    temb=temb,
-                    encoder_attention_mask=encoder_attention_mask_BN,      # used for 
-                    attention_mask=attention_mask_SB1NN,
+                hidden_states_BND = block(
+                    hidden_states=hidden_states_BND,
+                    temb=temb_BD,
+                    encoder_attention_mask=encoder_attention_mask_BN,
+                    attention_mask=attention_mask_B1NN,
                     hidden_length=concat_hidden_length,
-                    image_rotary_emb=image_rotary_emb_SBN1D22,
+                    image_rotary_emb=image_rotary_emb_BN1D22,
                 )
 
-        batch_hidden_states = list(torch.split(hidden_states_SBND, concat_hidden_length, dim=1))
+        batch_hidden_states = list(torch.split(hidden_states_BND, concat_hidden_length, dim=1))
 
         for i_p in range(len(concat_hidden_length)):
             if is_sequence_parallel_initialized():
@@ -504,11 +508,11 @@ class MultiscaleCasualFluxTransformer(ModelMixin, ConfigMixin):
                 sp_group_size = get_sequence_parallel_world_size()
                 batch_hidden_states[i_p] = all_to_all(batch_hidden_states[i_p], sp_group, sp_group_size, scatter_dim=1, gather_dim=0)
             
-        hidden_states_SBND = torch.cat(batch_hidden_states, dim=1)
-        hidden_states_SBND = self.norm_out(hidden_states_SBND, temb, hidden_length=hidden_length_S)
-        hidden_states_SBND = self.proj_out(hidden_states_SBND)
+        hidden_states_BND = torch.cat(batch_hidden_states, dim=1)
+        hidden_states_BND = self.norm_out(hidden_states_BND, temb_BD, hidden_length=hidden_length_sum)
+        hidden_states_BND = self.proj_out(hidden_states_BND)
 
-        output = self.split_output(hidden_states_SBND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S)
+        output = self.split_output(hidden_states_BND, hidden_length_S, temp_list_S, height_list_S, width_list_S, trainable_token_list_S)
 
         return output
     
@@ -552,14 +556,19 @@ if __name__ == "__main__":
     height = 32
     width = 32
     num_stages = 3
+    hidden_states_size = 128 # 336
+    # todo: check the hidden states
     heights = [height // 4, height // 2, height]
     widths = [width // 4, width // 2, width]
-    sample_S1BCTHW = [[torch.randn((batch_size, channels, temp, heights[i], widths[i]), dtype=model_dtype).to(device)] for i in range(num_stages)]
-    encoder_hidden_states_BND = torch.randn(batch_size, 128, 4096, dtype=model_dtype).to(device)
-    encoder_attention_mask_BN = torch.ones(batch_size, 128, dtype=model_dtype).to(device)
+    encoder_hidden_states_BND = torch.randn(batch_size, hidden_states_size, 4096, dtype=model_dtype).to(device)
+    encoder_attention_mask_BN = torch.ones(batch_size, hidden_states_size, dtype=model_dtype).to(device)
     pooled_projections_BD = torch.randn(batch_size, 768, dtype=model_dtype).to(device)
     timestep_ratio_B = torch.randint(0, 1000, (batch_size,), dtype=torch.long).to(device)
-
+    sample_S1BCTHW_all = [[torch.randn((batch_size, channels, temp, heights[i], widths[i]), dtype=model_dtype).to(device)] for i in range(num_stages)]
+    
+    sample_S1BCTHW = [sample_S1BCTHW_all[0]] # only use the last one
+    print("Test 1: s3 (smallest resolution)")
+    print("Model input shapes:", [s[0].shape for s in sample_S1BCTHW])
     model_output = dit(
         sample_S1BCTHW=sample_S1BCTHW,
         encoder_hidden_states_BND=encoder_hidden_states_BND,
@@ -567,5 +576,28 @@ if __name__ == "__main__":
         pooled_projections_BD=pooled_projections_BD,
         timestep_ratio_B=timestep_ratio_B,
     )
+    print("Model output shape:", [o.shape for o in model_output])
 
+    sample_S1BCTHW = [sample_S1BCTHW_all[0], sample_S1BCTHW_all[1]]
+    print("Test 2: s2, s3 (middle resolution)")
+    print("Model input shapes:", [s[0].shape for s in sample_S1BCTHW])
+    model_output = dit(
+        sample_S1BCTHW=sample_S1BCTHW,
+        encoder_hidden_states_BND=encoder_hidden_states_BND,
+        encoder_attention_mask_BN=encoder_attention_mask_BN,
+        pooled_projections_BD=pooled_projections_BD,
+        timestep_ratio_B=timestep_ratio_B,
+    )
+    print("Model output shape:", [o.shape for o in model_output])
+
+    sample_S1BCTHW = sample_S1BCTHW_all
+    print("Test 3: s1, s2, s3 (largest resolution)")
+    print("Model input shapes:", [s[0].shape for s in sample_S1BCTHW])
+    model_output = dit(
+        sample_S1BCTHW=sample_S1BCTHW,
+        encoder_hidden_states_BND=encoder_hidden_states_BND,
+        encoder_attention_mask_BN=encoder_attention_mask_BN,
+        pooled_projections_BD=pooled_projections_BD,
+        timestep_ratio_B=timestep_ratio_B,
+    )
     print("Model output shape:", [o.shape for o in model_output])
