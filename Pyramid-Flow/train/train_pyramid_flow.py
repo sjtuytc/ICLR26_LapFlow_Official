@@ -383,11 +383,15 @@ def main(args):
         if args.resolution == '384p':
             image_ratios = [1/1, 3/5, 5/3]
             image_sizes = [(512, 512), (384, 640), (640, 384)]
-        else:
-            assert args.resolution == '768p'
+        elif args.resolution == '768p':
+            # assert args.resolution == '768p'
             image_ratios = [1/1, 3/5, 5/3]
             image_sizes = [(1024, 1024), (768, 1280), (1280, 768)]
-
+        else:
+            image_ratios = [1/1]
+            image_sizes = [(256, 256)]
+        
+        # to be replaced with imagenet dataset
         image_text_dataset = ImageTextDataset(
             anno_file, 
             add_normalize=not args.not_add_normalize,
