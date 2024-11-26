@@ -125,7 +125,7 @@ def get_args():
 
     # Dataset Cconfig
     parser.add_argument('--anno_file', default='', type=str, help="The annotation jsonl file")
-    parser.add_argument('--resolution', default='384p', type=str, help="The input resolution", choices=['384p', '768p'])
+    parser.add_argument('--resolution', default='384p', type=str, help="The input resolution", choices=['384p', '768p', '192p'])
 
     # Training set config
     parser.add_argument('--dit_pretrained_weight', default='', type=str, help='The pretrained dit checkpoint')  
@@ -221,7 +221,6 @@ def build_model_runner(args):
     print(f"Load the {model_name} model checkpoint from path: {model_path}, using dtype {model_dtype}")
     sample_ratios = [1, 2, 1]  # The sample_ratios of each stage
     assert args.batch_size % int(sum(sample_ratios)) == 0, "The batchsize should be diivided by sum(sample_ratios)"
-
     runner = PyramidDiTForVideoGeneration(
         model_path,
         model_dtype,
@@ -367,11 +366,11 @@ def main(args):
     # Move unet, vae and text_encoder to device and cast to weight_dtype
     # The VAE is in float32 to avoid NaN losses.
     if runner.vae:
-        logger.info(f"Rank {args.rank}: Casting VAE to {weight_dtype}", main_process_only=False)
+        logger.info(f"Casting VAE to {weight_dtype}", main_process_only=False)
         runner.vae.to(dtype=weight_dtype)
 
     if runner.text_encoder:
-        logger.info(f"Rank {args.rank}: Casting TextEncoder to {weight_dtype}", main_process_only=False)
+        logger.info(f"Casting TextEncoder to {weight_dtype}", main_process_only=False)
         runner.text_encoder.to(dtype=weight_dtype)
 
     # building dataloader
@@ -387,9 +386,11 @@ def main(args):
             # assert args.resolution == '768p'
             image_ratios = [1/1, 3/5, 5/3]
             image_sizes = [(1024, 1024), (768, 1280), (1280, 768)]
-        else:
+        elif args.resolution == "192p":
             image_ratios = [1/1]
             image_sizes = [(256, 256)]
+        else:
+            raise NotImplementedError(f"resolution {args.resolution} is not implemented")
         
         # to be replaced with imagenet dataset
         image_text_dataset = ImageTextDataset(
@@ -532,16 +533,19 @@ def main(args):
 
     # Load the VAE and EMAmodel to GPU
     if runner.vae:
-        runner.vae.to(device)
+        runner.vae.to(device).to(dtype=weight_dtype)
 
     if runner.text_encoder:
-        runner.text_encoder.to(device)
+        runner.text_encoder.to(device).to(dtype=weight_dtype)
+    
+    if runner.dit:
+        runner.dit.to(device).to(dtype=weight_dtype)
 
     logger.info(f'after accelerator.prepare')
     logger.info(f'{runner.dit}')
 
     if model_ema and (not args.load_model_ema_to_cpu):
-        model_ema.to(device)
+        model_ema.to(device).to(dtype=weight_dtype)
 
     if accelerator.is_main_process:
         accelerator.init_trackers(os.path.basename(args.output_dir), config=vars(args))

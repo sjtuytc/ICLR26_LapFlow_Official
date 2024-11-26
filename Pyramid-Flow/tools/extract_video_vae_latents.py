@@ -1,7 +1,7 @@
 import os
 import sys
 sys.path.append(os.path.abspath('.'))
-
+import pdb
 import argparse
 import datetime
 import numpy as np
@@ -139,13 +139,9 @@ class VideoDataset(Dataset):
         return videos_per_task
 
     def __getitem__(self, index):
-        try:
-            video_item = self.annotation[index]
-            videos_per_task = self.process_one_video(video_item)
-        except Exception as e:
-            print(f'Error with {e}')
-            videos_per_task = []
-
+        # try:
+        video_item = self.annotation[index]
+        videos_per_task = self.process_one_video(video_item)
         return videos_per_task
 
     def __len__(self):
@@ -228,9 +224,11 @@ def main():
         # Open the tiling, to reduce gpu memory cost
         model.vae.enable_tiling()
 
-    with futures.ThreadPoolExecutor(max_workers=16) as executor:
+    single_process = True
 
+    if single_process:
         for sample in tqdm(data_loader):
+            pdb.set_trace()
             input_video_list = sample['input']
             output_path_list = sample['output']
 
@@ -238,10 +236,24 @@ def main():
                 for video_input, output_path in zip(input_video_list, output_path_list):
                     video_latent = model.encode_latent(video_input.to(device), sample=True, window_size=window_size, temporal_chunk=temporal_chunk, tile_sample_min_size=256)
                     video_latent = video_latent.to(torch_dtype).cpu()
-                    task_queue.append(executor.submit(save_tensor, video_latent, output_path))
-        
-        for future in futures.as_completed(task_queue):
-            res = future.result()
+                    save_tensor(video_latent, output_path)
+    
+    else:
+
+        with futures.ThreadPoolExecutor(max_workers=16) as executor:
+
+            for sample in tqdm(data_loader):
+                input_video_list = sample['input']
+                output_path_list = sample['output']
+
+                with torch.no_grad(), torch.cuda.amp.autocast(enabled=True, dtype=torch_dtype):
+                    for video_input, output_path in zip(input_video_list, output_path_list):
+                        video_latent = model.encode_latent(video_input.to(device), sample=True, window_size=window_size, temporal_chunk=temporal_chunk, tile_sample_min_size=256)
+                        video_latent = video_latent.to(torch_dtype).cpu()
+                        task_queue.append(executor.submit(save_tensor, video_latent, output_path))
+            
+            for future in futures.as_completed(task_queue):
+                res = future.result()
 
     torch.distributed.barrier()
 

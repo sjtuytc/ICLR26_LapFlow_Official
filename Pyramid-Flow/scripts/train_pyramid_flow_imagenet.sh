@@ -4,15 +4,13 @@
 # It enables the autoregressive video generative training with temporal pyramid
 # make sure to set, NUM_FRAMES % VIDEO_SYNC_GROUP == 0; GPUS % VIDEO_SYNC_GROUP == 0
 
-GPUS=8  # The gpu number
+GPUS=6  # The gpu number
 SHARD_STRATEGY=zero2   # zero2 or zero3
 VIDEO_SYNC_GROUP=8     # values in [4, 8, 16] The number of process that accepts the same input video, used for temporal pyramid AR training.
-MODEL_NAME=pyramid_flux     # The model name, `pyramid_flux` or `pyramid_mmdit`
-# MODEL_PATH=/PATH/pyramid-flow-miniflux  # The downloaded ckpt dir. IMPORTANT: It should match with model_name, flux or mmdit (sd3)
-VARIANT=diffusion_transformer_384p  # The DiT Variant
-OUTPUT_DIR=/PATH/output_dir    # The checkpoint saving dir
-
-BATCH_SIZE=4    # It should satisfy batch_size % 4 == 0
+MODEL_NAME=pyramid_flux   # The model name, `pyramid_flux` or `pyramid_mmdit`
+VARIANT=diffusion_transformer_image  # The DiT Variant
+OUTPUT_DIR=./results    # The checkpoint saving dir
+BATCH_SIZE=12    # It should satisfy batch_size % 4 == 0
 GRAD_ACCU_STEPS=2
 RESOLUTION="192p"     # 384p or 768p / 192p for imagenet-256
 NUM_FRAMES=16         # e.g., 16 for 5s, 32 for 10s
@@ -22,9 +20,7 @@ NUM_FRAMES=16         # e.g., 16 for 5s, 32 for 10s
 torchrun --nproc_per_node $GPUS \
     train/train_pyramid_flow.py \
     --num_workers 8 \
-    --task t2v \
-    --use_fsdp \
-    --fsdp_shard_strategy $SHARD_STRATEGY \
+    --task t2i \
     --use_temporal_causal \
     --use_temporal_pyramid \
     --interp_condition_pos \
@@ -32,6 +28,8 @@ torchrun --nproc_per_node $GPUS \
     --video_sync_group $VIDEO_SYNC_GROUP \
     --load_text_encoder \
     --model_name $MODEL_NAME \
+    --model_path ./pretrained_models/pyramid_flow_flux_model \
+    --anno_file data/imagenet-100/imagenet_100_train_annotation.jsonl \
     --model_dtype bf16 \
     --model_variant $VARIANT \
     --schedule_shift 1.0 \
@@ -52,6 +50,7 @@ torchrun --nproc_per_node $GPUS \
     --warmup_steps 1000 \
     --epochs 20 \
     --iters_per_epoch 2000 \
-    --report_to tensorboard \
     --print_freq 40 \
-    --save_ckpt_freq 1
+    --save_ckpt_freq 1 \
+    --load_vae \
+    --report_to wandb
