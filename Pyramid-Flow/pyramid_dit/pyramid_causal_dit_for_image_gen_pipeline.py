@@ -18,7 +18,7 @@ from torchvision import transforms
 from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional, Union
 from accelerate import Accelerator, cpu_offload
-from diffusion_schedulers import PyramidFlowMatchEulerDiscreteScheduler
+from diffusion_schedulers import PyramidCausalFlowMatchEulerDiscreteScheduler 
 from video_vae.modeling_causal_vae import CausalVideoVAE
 
 from trainer_misc import (
@@ -39,6 +39,7 @@ from .mmdit_modules import (
 from .flux_modules import (
     PyramidFluxTransformer,
     FluxTextEncoderWithMask,
+    MultiscaleCasualFluxTransformer,
 )
 
 
@@ -69,24 +70,16 @@ def build_pyramid_dit(
     gradient_checkpointing_ratio: float = 0.6,
 ):
     model_dtype = torch.float32 if use_mixed_training else torch_dtype
-    if model_name == "pyramid_flux":
-        dit = PyramidFluxTransformer.from_pretrained(
+    if model_name == "causal_flux":
+        dit = MultiscaleCasualFluxTransformer.from_pretrained(
             model_path, torch_dtype=model_dtype,
             use_gradient_checkpointing=use_gradient_checkpointing, 
             gradient_checkpointing_ratio=gradient_checkpointing_ratio,
             use_flash_attn=use_flash_attn, use_temporal_causal=use_temporal_causal,
             interp_condition_pos=interp_condition_pos, axes_dims_rope=[16, 24, 24],
         )
-    elif model_name == "pyramid_mmdit":
-        dit = PyramidDiffusionMMDiT.from_pretrained(
-            model_path, torch_dtype=model_dtype, use_gradient_checkpointing=use_gradient_checkpointing, 
-            gradient_checkpointing_ratio=gradient_checkpointing_ratio,
-            use_flash_attn=use_flash_attn, use_t5_mask=True, 
-            add_temp_pos_embed=True, temp_pos_embed_type='rope', 
-            use_temporal_causal=use_temporal_causal, interp_condition_pos=interp_condition_pos,
-        )
     else:
-        raise NotImplementedError(f"Unsupported DiT architecture, please set the model_name to `pyramid_flux` or `pyramid_mmdit`")
+        raise NotImplementedError(f"Unsupported DiT architecture, please set the model_name to `causal_flux`")
 
     return dit
 
@@ -111,12 +104,12 @@ def build_text_encoder(
     return text_encoder
 
 
-class PyramidDiTForVideoGeneration:
+class MultiscaleCausalDiTForImageGeneration:
     """
         The pyramid dit for both image and video generation, The running class wrapper
         This class is mainly for fixed unit implementation: 1 + n + n + n
     """
-    def __init__(self, model_path, model_dtype='bf16', model_name='pyramid_mmdit', use_gradient_checkpointing=False, 
+    def __init__(self, model_path, model_dtype='bf16', model_name='causal_flux', use_gradient_checkpointing=False, 
         return_log=True, model_variant="diffusion_transformer_768p", timestep_shift=1.0, stage_range=[0, 1/3, 2/3, 1],
         sample_ratios=[1, 1, 1], scheduler_gamma=1/3, use_mixed_training=False, use_flash_attn=False, 
         load_text_encoder=True, load_vae=True, max_temporal_length=31, frame_per_unit=1, use_temporal_causal=True, 
@@ -162,7 +155,7 @@ class PyramidDiTForVideoGeneration:
         self.load_vae = load_vae
         
         # For the image latent
-        if model_name == "pyramid_flux":
+        if model_name == "causal_flux":
             self.vae_shift_factor = -0.04
             self.vae_scale_factor = 1 / 1.8726
         elif model_name == "pyramid_mmdit":
@@ -184,9 +177,9 @@ class PyramidDiTForVideoGeneration:
         assert (max_temporal_length - 1) % frame_per_unit == 0, "The frame number should be divided by the frame number per unit"
         self.num_units_per_video = 1 + ((max_temporal_length - 1) // frame_per_unit) + int(sum(sample_ratios))
 
-        self.scheduler = PyramidFlowMatchEulerDiscreteScheduler(
+        self.scheduler = PyramidCausalFlowMatchEulerDiscreteScheduler(
             shift=timestep_shift, stages=len(self.stages), 
-            stage_range=stage_range, gamma=scheduler_gamma,
+            stage_range=stage_range,
         )
         print(f"The start sigmas and end sigmas of each stage is Start: {self.scheduler.start_sigmas}, End: {self.scheduler.end_sigmas}, Ori_start: {self.scheduler.ori_start_sigmas}")
         
@@ -465,7 +458,6 @@ class PyramidDiTForVideoGeneration:
         else:
             assert 'video' not in identifier
             video = video.unsqueeze(2)  # 'b c h w -> b c 1 h w'
-            is_image = True
 
         # TODO: now have 3 stages, firstly get the vae latents
         with torch.no_grad(), accelerator.autocast():
