@@ -110,25 +110,11 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
             self.start_sigmas[i_s] = start_sigma
             self.end_sigmas[i_s] = end_sigma
 
-        # Determine the ratio of each stage according to flow length
-        tot_distance = sum(stage_distance)
-        for i_s in range(stages):
-            if i_s == 0:
-                start_ratio = 0.0
-            else:
-                start_ratio = sum(stage_distance[:i_s]) / tot_distance
-            if i_s == stages - 1:
-                end_ratio = 1.0
-            else:
-                end_ratio = sum(stage_distance[:i_s+1]) / tot_distance
-
-            self.timestep_ratios[i_s] = (start_ratio, end_ratio)
-
         # Determine the timesteps and sigmas for each stage
         for i_s in range(stages):
-            timestep_ratio = self.timestep_ratios[i_s]
-            timestep_max = self.timesteps[int(timestep_ratio[0] * training_steps)]
-            timestep_min = self.timesteps[min(int(timestep_ratio[1] * training_steps), training_steps - 1)]
+            timestep_max = self.timesteps[int(stage_range[i_s] * training_steps)]
+            timestep_min = 0
+            
             timesteps = np.linspace(
                 timestep_max, timestep_min, training_steps + 1,
             )
