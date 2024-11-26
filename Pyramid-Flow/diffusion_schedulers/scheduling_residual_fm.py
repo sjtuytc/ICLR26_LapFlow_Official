@@ -11,7 +11,7 @@ from diffusers.schedulers.scheduling_utils import SchedulerMixin
 
 
 @dataclass
-class FlowMatchEulerDiscreteSchedulerOutput(BaseOutput):
+class CausalFlowMatchEulerDiscreteSchedulerOutput(BaseOutput):
     """
     Output class for the scheduler's `step` function output.
 
@@ -21,7 +21,7 @@ class FlowMatchEulerDiscreteSchedulerOutput(BaseOutput):
             denoising loop.
     """
 
-    prev_sample: torch.FloatTensor
+    prev_sample: List
 
 
 class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
@@ -208,18 +208,18 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         sample: torch.FloatTensor,
         generator: Optional[torch.Generator] = None,
         return_dict: bool = True,
-    ) -> Union[FlowMatchEulerDiscreteSchedulerOutput, Tuple]:
+    ) -> Union[CausalFlowMatchEulerDiscreteSchedulerOutput, Tuple]:
         """
         Predict the sample from the previous timestep by reversing the SDE. This function propagates the diffusion
         process from the learned model outputs (most often the predicted noise).
 
         Args:
-            model_output (`torch.FloatTensor`):
-                The direct output from learned diffusion model.
+            model_output List[`torch.FloatTensor`]:
+                The direct output from learned diffusion model. Len=stage_no+1
             timestep (`float`):
                 The current discrete timestep in the diffusion chain.
-            sample (`torch.FloatTensor`):
-                A current instance of a sample created by the diffusion process.
+            sample (List[`torch.FloatTensor`]):
+                A current instance of a sample created by the diffusion process. Len=stage_no+1
             generator (`torch.Generator`, *optional*):
                 A random number generator.
             return_dict (`bool`):
@@ -249,15 +249,15 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
             self._step_index = 0
 
         # Upcast to avoid precision issues when computing prev_sample
-        sample = sample.to(torch.float32)
+        sample = [s.to(torch.float32) for s in sample]
 
         sigma = self.sigmas[self.step_index]
         sigma_next = self.sigmas[self.step_index + 1]
 
-        prev_sample = sample + (sigma_next - sigma) * model_output
+        prev_sample = [sample[i] + (sigma_next - sigma) * model_output[i] for i in range(len(model_output))]
 
         # Cast sample back to model compatible dtype
-        prev_sample = prev_sample.to(model_output.dtype)
+        prev_sample = [p.to(model_output.dtype) for p in prev_sample]
 
         # upon completion increase step index by one
         self._step_index += 1
@@ -265,7 +265,7 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         if not return_dict:
             return (prev_sample,)
 
-        return FlowMatchEulerDiscreteSchedulerOutput(prev_sample=prev_sample)
+        return CausalFlowMatchEulerDiscreteSchedulerOutput(prev_sample=prev_sample)
 
     def __len__(self):
         return self.config.num_train_timesteps

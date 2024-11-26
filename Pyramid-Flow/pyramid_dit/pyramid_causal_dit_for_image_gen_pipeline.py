@@ -254,7 +254,7 @@ class MultiscaleCausalDiTForImageGeneration:
             diffusion in video generation (without using temporal pyramid and autoregressive modeling)
 
         Params:
-            latent_list: [low_res, mid_res, high_res] The vae latents of all resolutions
+            latent_list: [low_res, mid_res, high_res] The laplacian pyramid of VAE latents
             sample_ratios: The proportion of each stage in the training batch
         """
         noise = torch.randn_like(latents_list[-1])
@@ -268,21 +268,7 @@ class MultiscaleCausalDiTForImageGeneration:
         assert tot_samples % (int(sum(sample_ratios))) == 0
         assert stages == len(sample_ratios)
         
-        height, width = noise.shape[-2], noise.shape[-1]
-        noise_list = []
-        cur_noise = noise
-
-        # Build noise as residuals
-        for i_s in range(stages):
-            height //= 2;width //= 2
-            cur_down = rearrange(cur_noise, 'b c t h w -> (b t) c h w')
-            cur_down = F.interpolate(cur_down, size=(height, width), mode='bilinear') * 2 # Down
-            cur_up_down = F.interpolate(cur_down, size=(height*2, width*2), mode='bilinear') * 2 # Up(Down)
-            cur_up_down = rearrange(cur_up_down, '(b t) c h w -> b c t h w', t=t)
-            noise_list.append(cur_noise - cur_up_down)# x - up(down(x))
-            cur_noise = rearrange(cur_down, '(b t) c h w -> b c t h w', t=t)# x = down(x)
-            
-        noise_list = list(reversed(noise_list))   # make sure from low res to high res
+        noise_list = self.generate_laplacian_pyramid(noise, stages)  # make sure from low res to high res
         
         # In this version a single stage is used for the entire batch
         batch_stage = self.determine_stage(sample_ratios)
@@ -293,50 +279,37 @@ class MultiscaleCausalDiTForImageGeneration:
         timesteps_list = []
         training_steps = self.scheduler.config.num_train_timesteps
 
+        # For each datapoint in the batch the timestep should be consistent across resolutions
+        u = compute_density_for_timestep_sampling(
+            weighting_scheme='random',
+            batch_size=batch_size,
+            logit_mean=0.0,
+            logit_std=1.0,
+            mode_scale=1.29,
+        )
+
+        indices = (u * training_steps).long()   # Totally 1000 training steps per stage
+        indices = indices.clamp(0, training_steps-1)
+        timestep = self.scheduler.timesteps_per_stage[batch_stage][indices].to(device=device)
+        ratio = self.scheduler.sigmas_per_stage[batch_stage][indices].to(device=device)
+
         # Construct residual targets
         for res_num in range(batch_stage + 1):# Stages numbered from 0, for stage i there are (i+1) active resolutions
-            clean_latent = latents_list[res_num]  # [bs, c, t, h, w]
-            last_clean_latent = None if res_num == 0 else latents_list[res_num-1]
-            start_sigma = self.scheduler.start_sigmas[res_num]
-        
-            if res_num == 0:
-                start_point = noise_list[res_num]
-                end_point = clean_latent
-            else:
-                # Get the upsampled latent and residual
-                last_clean_latent = rearrange(last_clean_latent, 'b c t h w -> (b t) c h w')
-                last_clean_latent = F.interpolate(last_clean_latent, size=(last_clean_latent.shape[-2] * 2, last_clean_latent.shape[-1] * 2), mode='nearest')
-                last_clean_latent = rearrange(last_clean_latent, '(b t) c h w -> b c t h w', t=t)
-                clean_residual = clean_latent - last_clean_latent # x - up(down(x))
-                start_point = start_sigma * noise_list[res_num] + (1 - start_sigma) * clean_residual
-                end_point = clean_residual
+            start_point = noise_list[res_num]# [bs, c, t, h, w]
+            end_point = latents_list[res_num]# [bs, c, t, h, w]
 
-            # To sample a timestep
-            u = compute_density_for_timestep_sampling(
-                weighting_scheme='random',
-                batch_size=batch_size,
-                logit_mean=0.0,
-                logit_std=1.0,
-                mode_scale=1.29,
-            )
-
-            indices = (u * training_steps).long()   # Totally 1000 training steps per stage
-            indices = indices.clamp(0, training_steps-1)
-            timesteps = self.scheduler.timesteps_per_stage[res_num][indices].to(device=device)
-            ratios = self.scheduler.sigmas_per_stage[res_num][indices].to(device=device)
-
-            while len(ratios.shape) < start_point.ndim:
-                ratios = ratios.unsqueeze(-1)
+            while len(ratio.shape) < start_point.ndim:
+                ratio = ratio.unsqueeze(-1)
 
             # interpolate the latent
-            noisy_latents = ratios * start_point + (1 - ratios) * end_point
+            noisy_latents = ratio * start_point + (1 - ratio) * end_point
 
             # TODO revisit last_cond_noisy_sigma = torch.rand(size=(batch_size,), device=device) * self.corrupt_ratio
 
             # [stage1_latent, stage2_latent, ..., stagen_latent], which will be concat after patching
             noisy_latents_list.append([noisy_latents.to(dtype)])
-            ratios_list.append(ratios.to(dtype))
-            timesteps_list.append(timesteps.to(dtype))
+            ratios_list.append(ratio.to(dtype))
+            timesteps_list.append(timestep.to(dtype))
             targets_list.append(start_point - end_point)     # The standard rectified flow matching objective
 
         return noisy_latents_list, ratios_list, timesteps_list, targets_list
@@ -396,8 +369,8 @@ class MultiscaleCausalDiTForImageGeneration:
         else:
             raise NotImplementedError("Video generation is not supported!")
         
-        # Get the pyramidal stages
-        vae_latent_list = self.get_pyramid_latent(video, len(self.stages) - 1)
+        # Get the laplacian stages
+        vae_latent_list = self.generate_laplacian_pyramid(video, len(self.stages))  # self.get_pyramid_latent(video, len(self.stages) - 1)
 
         if use_temporal_pyramid:
             raise NotImplementedError("Video generation is not supported!")
@@ -517,7 +490,6 @@ class MultiscaleCausalDiTForImageGeneration:
     def generate_one_unit(
         self,
         latents,
-        past_conditions, # List of past conditions, contains the conditions of each stage
         prompt_embeds,
         prompt_attention_mask,
         pooled_prompt_embeds,
@@ -528,64 +500,49 @@ class MultiscaleCausalDiTForImageGeneration:
         device,
         dtype,
         generator: Optional[Union[torch.Generator, List[torch.Generator]]] = None,
-        is_first_frame: bool = False,
     ):
         stages = self.stages
         intermed_latents = []
+        initial_latents = [l.clone() for l in latents]# Save initial Laplacian noise
+        latents = [] # This list will grow together with the stage to contain the relevant resolutions
 
         for i_s in range(len(stages)):
             self.scheduler.set_timesteps(num_inference_steps[i_s], i_s, device=device)
             timesteps = self.scheduler.timesteps
 
-            if i_s > 0:
-                height *= 2; width *= 2
-                latents = rearrange(latents, 'b c t h w -> (b t) c h w')
-                latents = F.interpolate(latents, size=(height, width), mode='nearest')
-                latents = rearrange(latents, '(b t) c h w -> b c t h w', t=temp)
-                # Fix the stage
-                ori_sigma = 1 - self.scheduler.ori_start_sigmas[i_s]   # the original coeff of signal
-                gamma = self.scheduler.config.gamma
-                alpha = 1 / (math.sqrt(1 + (1 / gamma)) * (1 - ori_sigma) + ori_sigma)
-                beta = alpha * (1 - ori_sigma) / math.sqrt(gamma)
-
-                bs, ch, temp, height, width = latents.shape
-                noise = self.sample_block_noise(bs, ch, temp, height, width)
-                noise = noise.to(device=device, dtype=dtype)
-                latents = alpha * latents + beta * noise    # To fix the block artifact
+            latents.append(initial_latents[i_s]) # Add the next resolution
 
             for idx, t in enumerate(timesteps):
                 # expand the latents if we are doing classifier free guidance
-                latent_model_input = torch.cat([latents] * 2) if self.do_classifier_free_guidance else latents
+                # take all latents from min_res to min_res+i_s+1
+                if self.do_classifier_free_guidance:
+                    latent_model_input = [torch.cat([latents[i]] * 2) for i in range(i_s+1)]
+                else:
+                    latent_model_input = [latents[i] for i in range(i_s+1)]
             
                 # broadcast to batch dimension in a way that's compatible with ONNX/Core ML
-                timestep = t.expand(latent_model_input.shape[0]).to(latent_model_input.dtype)
+                timestep = t.expand(latent_model_input[-1].shape[0]).to(latent_model_input.dtype)
 
                 if is_sequence_parallel_initialized():
                     # sync the input latent
                     sp_group_rank = get_sequence_parallel_group_rank()
                     global_src_rank = sp_group_rank * get_sequence_parallel_world_size()
                     torch.distributed.broadcast(latent_model_input, global_src_rank, group=get_sequence_parallel_group())
-                
-                latent_model_input = past_conditions[i_s] + [latent_model_input]
 
                 noise_pred = self.dit(
-                    sample=[latent_model_input],
+                    sample=latent_model_input,
                     timestep_ratio=timestep,
                     encoder_hidden_states=prompt_embeds,
                     encoder_attention_mask=prompt_attention_mask,
                     pooled_projections=pooled_prompt_embeds,
                 )
-
-                noise_pred = noise_pred[0]
                 
                 # perform guidance
                 if self.do_classifier_free_guidance:
-                    noise_pred_uncond, noise_pred_text = noise_pred.chunk(2)
-                    if is_first_frame:
-                        noise_pred = noise_pred_uncond + self.guidance_scale * (noise_pred_text - noise_pred_uncond)
-                    else:
-                        noise_pred = noise_pred_uncond + self.video_guidance_scale * (noise_pred_text - noise_pred_uncond)
-                
+                    for i in range(len(noise_pred)):
+                        noise_pred_uncond, noise_pred_text = noise_pred[i].chunk(2)
+                        noise_pred[i] = noise_pred_uncond + self.guidance_scale * (noise_pred_text - noise_pred_uncond)
+
                 # compute the previous noisy sample x_t -> x_t-1
                 latents = self.scheduler.step(
                     model_output=noise_pred,
@@ -597,221 +554,6 @@ class MultiscaleCausalDiTForImageGeneration:
             intermed_latents.append(latents)
 
         return intermed_latents
-
-    @torch.no_grad()
-    def generate_i2v(
-        self,
-        prompt: Union[str, List[str]] = '',
-        input_image: PIL.Image = None,
-        temp: int = 1,
-        num_inference_steps: Optional[Union[int, List[int]]] = 28,
-        guidance_scale: float = 7.0,
-        video_guidance_scale: float = 4.0,
-        min_guidance_scale: float = 2.0,
-        use_linear_guidance: bool = False,
-        alpha: float = 0.5,
-        negative_prompt: Optional[Union[str, List[str]]]="cartoon style, worst quality, low quality, blurry, absolute black, absolute white, low res, extra limbs, extra digits, misplaced objects, mutated anatomy, monochrome, horror",
-        num_images_per_prompt: Optional[int] = 1,
-        generator: Optional[Union[torch.Generator, List[torch.Generator]]] = None,
-        output_type: Optional[str] = "pil",
-        save_memory: bool = True,
-        cpu_offloading: bool = False, # If true, reload device will be cuda.
-        inference_multigpu: bool = False,
-        callback: Optional[Callable[[int, int, Dict], None]] = None,
-    ):
-        if self.sequential_offload_enabled and not cpu_offloading:
-            print("Warning: overriding cpu_offloading set to false, as it's needed for sequential cpu offload")
-            cpu_offloading=True
-        device = self.device if not cpu_offloading else torch.device("cuda")
-        dtype = self.dtype
-        if cpu_offloading:
-            # skip caring about the text encoder here as its about to be used anyways.
-            if not self.sequential_offload_enabled:
-                if str(self.dit.device) != "cpu":
-                    print("(dit) Warning: Do not preload pipeline components (i.e. to cuda) with cpu offloading enabled! Otherwise, a second transfer will occur needlessly taking up time.")
-                    self.dit.to("cpu")
-                    torch.cuda.empty_cache()
-            if str(self.vae.device) != "cpu":
-                print("(vae) Warning: Do not preload pipeline components (i.e. to cuda) with cpu offloading enabled! Otherwise, a second transfer will occur needlessly taking up time.")
-                self.vae.to("cpu")
-                torch.cuda.empty_cache()
-
-        width = input_image.width
-        height = input_image.height
-
-        assert temp % self.frame_per_unit == 0, "The frames should be divided by frame_per unit"
-
-        if isinstance(prompt, str):
-            batch_size = 1
-            prompt = prompt + ", hyper quality, Ultra HD, 8K"   # adding this prompt to improve aesthetics
-        else:
-            assert isinstance(prompt, list)
-            batch_size = len(prompt)
-            prompt = [_ + ", hyper quality, Ultra HD, 8K" for _ in prompt]
-
-        if isinstance(num_inference_steps, int):
-            num_inference_steps = [num_inference_steps] * len(self.stages)
-        
-        negative_prompt = negative_prompt or ""
-
-        # Get the text embeddings
-        if cpu_offloading and not self.sequential_offload_enabled:
-            self.text_encoder.to("cuda") 
-        prompt_embeds, prompt_attention_mask, pooled_prompt_embeds = self.text_encoder(prompt, device)
-        negative_prompt_embeds, negative_prompt_attention_mask, negative_pooled_prompt_embeds = self.text_encoder(negative_prompt, device)
-        
-        if cpu_offloading:
-            if not self.sequential_offload_enabled:
-                self.text_encoder.to("cpu")
-            self.vae.to("cuda")
-            torch.cuda.empty_cache()
-
-        if use_linear_guidance:
-            max_guidance_scale = guidance_scale
-            guidance_scale_list = [max(max_guidance_scale - alpha * t_, min_guidance_scale) for t_ in range(temp+1)]
-            print(guidance_scale_list)
-
-        self._guidance_scale = guidance_scale
-        self._video_guidance_scale = video_guidance_scale
-
-        if self.do_classifier_free_guidance:
-            prompt_embeds = torch.cat([negative_prompt_embeds, prompt_embeds], dim=0)
-            pooled_prompt_embeds = torch.cat([negative_pooled_prompt_embeds, pooled_prompt_embeds], dim=0)
-            prompt_attention_mask = torch.cat([negative_prompt_attention_mask, prompt_attention_mask], dim=0)
-
-        if is_sequence_parallel_initialized():
-            # sync the prompt embedding across multiple GPUs
-            sp_group_rank = get_sequence_parallel_group_rank()
-            global_src_rank = sp_group_rank * get_sequence_parallel_world_size()
-            torch.distributed.broadcast(prompt_embeds, global_src_rank, group=get_sequence_parallel_group())
-            torch.distributed.broadcast(pooled_prompt_embeds, global_src_rank, group=get_sequence_parallel_group())
-            torch.distributed.broadcast(prompt_attention_mask, global_src_rank, group=get_sequence_parallel_group())
-
-        # Create the initial random noise
-        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "pyramid_flux" else  self.dit.config.in_channels
-        latents = self.prepare_latents(
-            batch_size * num_images_per_prompt,
-            num_channels_latents,
-            temp,
-            height,
-            width,
-            prompt_embeds.dtype,
-            device,
-            generator,
-        )
-
-        temp, height, width = latents.shape[-3], latents.shape[-2], latents.shape[-1]
-
-        latents = rearrange(latents, 'b c t h w -> (b t) c h w')
-        # by defalut, we needs to start from the block noise
-        for _ in range(len(self.stages)-1):
-            height //= 2;width //= 2
-            latents = F.interpolate(latents, size=(height, width), mode='bilinear') * 2
-        
-        latents = rearrange(latents, '(b t) c h w -> b c t h w', t=temp)
-
-        num_units = temp // self.frame_per_unit
-        stages = self.stages
-
-        # encode the image latents
-        image_transform = transforms.Compose([
-            transforms.ToTensor(),
-            transforms.Normalize(mean=(0.5, 0.5, 0.5), std=(0.5, 0.5, 0.5)),
-        ])
-        input_image_tensor = image_transform(input_image).unsqueeze(0).unsqueeze(2)   # [b c 1 h w]
-        input_image_latent = (self.vae.encode(input_image_tensor.to(self.vae.device, dtype=self.vae.dtype)).latent_dist.sample() - self.vae_shift_factor) * self.vae_scale_factor  # [b c 1 h w]
-
-        if is_sequence_parallel_initialized():
-            # sync the image latent across multiple GPUs
-            sp_group_rank = get_sequence_parallel_group_rank()
-            global_src_rank = sp_group_rank * get_sequence_parallel_world_size()
-            torch.distributed.broadcast(input_image_latent, global_src_rank, group=get_sequence_parallel_group())
-
-        generated_latents_list = [input_image_latent]    # The generated results
-        last_generated_latents = input_image_latent
-
-        if cpu_offloading:
-            self.vae.to("cpu")
-            if not self.sequential_offload_enabled:
-                self.dit.to("cuda")
-            torch.cuda.empty_cache()
-        
-        for unit_index in tqdm(range(1, num_units)):
-            gc.collect()
-            torch.cuda.empty_cache()
-            
-            if callback:
-                callback(unit_index, num_units)
-        
-            if use_linear_guidance:
-                self._guidance_scale = guidance_scale_list[unit_index]
-                self._video_guidance_scale = guidance_scale_list[unit_index]
-
-            # prepare the condition latents
-            past_condition_latents = []
-            clean_latents_list = self.get_pyramid_latent(torch.cat(generated_latents_list, dim=2), len(stages) - 1)
-            
-            for i_s in range(len(stages)):
-                last_cond_latent = clean_latents_list[i_s][:,:,-self.frame_per_unit:]
-
-                stage_input = [torch.cat([last_cond_latent] * 2) if self.do_classifier_free_guidance else last_cond_latent]
-        
-                # pad the past clean latents
-                cur_unit_num = unit_index
-                cur_stage = i_s
-                cur_unit_ptx = 1
-
-                while cur_unit_ptx < cur_unit_num:
-                    cur_stage = max(cur_stage - 1, 0)
-                    if cur_stage == 0:
-                        break
-                    cur_unit_ptx += 1
-                    cond_latents = clean_latents_list[cur_stage][:, :, -(cur_unit_ptx * self.frame_per_unit) : -((cur_unit_ptx - 1) * self.frame_per_unit)]
-                    stage_input.append(torch.cat([cond_latents] * 2) if self.do_classifier_free_guidance else cond_latents)
-
-                if cur_stage == 0 and cur_unit_ptx < cur_unit_num:
-                    cond_latents = clean_latents_list[0][:, :, :-(cur_unit_ptx * self.frame_per_unit)]
-                    stage_input.append(torch.cat([cond_latents] * 2) if self.do_classifier_free_guidance else cond_latents)
-            
-                stage_input = list(reversed(stage_input))
-                past_condition_latents.append(stage_input)
-
-            intermed_latents = self.generate_one_unit(
-                latents[:,:,(unit_index - 1) * self.frame_per_unit:unit_index * self.frame_per_unit],
-                past_condition_latents,
-                prompt_embeds,
-                prompt_attention_mask,
-                pooled_prompt_embeds,
-                num_inference_steps,
-                height,
-                width,
-                self.frame_per_unit,
-                device,
-                dtype,
-                generator,
-                is_first_frame=False,
-            )
-    
-            generated_latents_list.append(intermed_latents[-1])
-            last_generated_latents = intermed_latents
-
-        generated_latents = torch.cat(generated_latents_list, dim=2)
-
-        if output_type == "latent":
-            image = generated_latents
-        else:
-            if cpu_offloading:
-                if not self.sequential_offload_enabled:
-                    self.dit.to("cpu")
-                self.vae.to("cuda")
-                torch.cuda.empty_cache()
-            image = self.decode_latent(generated_latents, save_memory=save_memory, inference_multigpu=inference_multigpu)
-            if cpu_offloading:
-                self.vae.to("cpu")
-                torch.cuda.empty_cache()
-                # not technically necessary, but returns the pipeline to its original state
-
-        return image
 
     @torch.no_grad()
     def generate(
@@ -853,7 +595,8 @@ class MultiscaleCausalDiTForImageGeneration:
                 self.vae.to("cpu")
                 torch.cuda.empty_cache()
 
-
+        if temp > 1 or self.frame_per_unit > 1:
+            raise NotImplementedError('Video Generation is not supported yet')
         assert (temp - 1) % self.frame_per_unit == 0, "The frames should be divided by frame_per unit"
 
         if isinstance(prompt, str):
@@ -866,9 +609,6 @@ class MultiscaleCausalDiTForImageGeneration:
 
         if isinstance(num_inference_steps, int):
             num_inference_steps = [num_inference_steps] * len(self.stages)
-
-        if isinstance(video_num_inference_steps, int):
-            video_num_inference_steps = [video_num_inference_steps] * len(self.stages)
 
         negative_prompt = negative_prompt or ""
 
@@ -906,8 +646,9 @@ class MultiscaleCausalDiTForImageGeneration:
             torch.distributed.broadcast(prompt_attention_mask, global_src_rank, group=get_sequence_parallel_group())
 
         # Create the initial random noise
-        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "pyramid_flux" else  self.dit.config.in_channels
-        latents = self.prepare_latents(
+        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "causal_flux" else  self.dit.config.in_channels
+        # Get the maximum resolution latents
+        latents_max_res = self.prepare_latents(
             batch_size * num_images_per_prompt,
             num_channels_latents,
             temp,
@@ -918,100 +659,49 @@ class MultiscaleCausalDiTForImageGeneration:
             generator,
         )
 
-        temp, height, width = latents.shape[-3], latents.shape[-2], latents.shape[-1]
+        temp, height, width = latents_max_res.shape[-3], latents_max_res.shape[-2], latents_max_res.shape[-1]
+        if temp != 1:
+            raise NotImplementedError('Video generation is not supported yet')
 
-        latents = rearrange(latents, 'b c t h w -> (b t) c h w')
-        # by default, we needs to start from the block noise
-        for _ in range(len(self.stages)-1):
-            height //= 2;width //= 2
-            latents = F.interpolate(latents, size=(height, width), mode='bilinear') * 2
-        
-        latents = rearrange(latents, '(b t) c h w -> b c t h w', t=temp)
+        latents_max_res = rearrange(latents_max_res, 'b c t h w -> (b t) c h w')
+        latents = self.generate_laplacian_pyramid(latents_max_res, num_stages=len(stages))# Ordered min to max resolution
 
-        num_units = 1 + (temp - 1) // self.frame_per_unit
+        latents = [rearrange(l, '(b t) c h w -> b c t h w', t=temp) for l in latents]
+
         stages = self.stages
 
-        generated_latents_list = []    # The generated results
-        last_generated_latents = None
+        gc.collect()
+        torch.cuda.empty_cache()
+        
+        if use_linear_guidance:
+            self._guidance_scale = guidance_scale_list[0]
 
-        for unit_index in tqdm(range(num_units)):
-            gc.collect()
-            torch.cuda.empty_cache()
-            
-            if callback:
-                callback(unit_index, num_units)
-            
-            if use_linear_guidance:
-                self._guidance_scale = guidance_scale_list[unit_index]
-                self._video_guidance_scale = guidance_scale_list[unit_index]
+        intermed_latents = self.generate_one_unit(
+            latents,
+            prompt_embeds,
+            prompt_attention_mask,
+            pooled_prompt_embeds,
+            num_inference_steps,
+            height,
+            width,
+            1,
+            device,
+            dtype,
+            generator,
+        )
 
-            if unit_index == 0:
-                past_condition_latents = [[] for _ in range(len(stages))]
-                intermed_latents = self.generate_one_unit(
-                    latents[:,:,:1],
-                    past_condition_latents,
-                    prompt_embeds,
-                    prompt_attention_mask,
-                    pooled_prompt_embeds,
-                    num_inference_steps,
-                    height,
-                    width,
-                    1,
-                    device,
-                    dtype,
-                    generator,
-                    is_first_frame=True,
-                )
-            else:
-                # prepare the condition latents
-                past_condition_latents = []
-                clean_latents_list = self.get_pyramid_latent(torch.cat(generated_latents_list, dim=2), len(stages) - 1)
-                
-                for i_s in range(len(stages)):
-                    last_cond_latent = clean_latents_list[i_s][:,:,-(self.frame_per_unit):]
+        generated_latents = intermed_latents[-1]
 
-                    stage_input = [torch.cat([last_cond_latent] * 2) if self.do_classifier_free_guidance else last_cond_latent]
-            
-                    # pad the past clean latents
-                    cur_unit_num = unit_index
-                    cur_stage = i_s
-                    cur_unit_ptx = 1
-
-                    while cur_unit_ptx < cur_unit_num:
-                        cur_stage = max(cur_stage - 1, 0)
-                        if cur_stage == 0:
-                            break
-                        cur_unit_ptx += 1
-                        cond_latents = clean_latents_list[cur_stage][:, :, -(cur_unit_ptx * self.frame_per_unit) : -((cur_unit_ptx - 1) * self.frame_per_unit)]
-                        stage_input.append(torch.cat([cond_latents] * 2) if self.do_classifier_free_guidance else cond_latents)
-
-                    if cur_stage == 0 and cur_unit_ptx < cur_unit_num:
-                        cond_latents = clean_latents_list[0][:, :, :-(cur_unit_ptx * self.frame_per_unit)]
-                        stage_input.append(torch.cat([cond_latents] * 2) if self.do_classifier_free_guidance else cond_latents)
-                
-                    stage_input = list(reversed(stage_input))
-                    past_condition_latents.append(stage_input)
-
-                intermed_latents = self.generate_one_unit(
-                    latents[:,:, 1 + (unit_index - 1) * self.frame_per_unit:1 + unit_index * self.frame_per_unit],
-                    past_condition_latents,
-                    prompt_embeds,
-                    prompt_attention_mask,
-                    pooled_prompt_embeds,
-                    video_num_inference_steps,
-                    height,
-                    width,
-                    self.frame_per_unit,
-                    device,
-                    dtype,
-                    generator,
-                    is_first_frame=False,
-                )
-
-            generated_latents_list.append(intermed_latents[-1])
-            last_generated_latents = intermed_latents
-
-        generated_latents = torch.cat(generated_latents_list, dim=2)
+        # Convert residual setup back to single image
+        final_latent = generated_latents[0]# Lowest resolution residual
+        height = final_latent.shape[-2]
+        width = final_latent.shape[-1]
+        for i_s in range(1, stages):
+            height *= 2
+            width *= 2
+            final_latent = F.interpolate(final_latent, size=(height, width), mode='bilinear') * 2# Upsample
+            final_latent += generated_latents[i_s] # Add residual
+        generated_latents = final_latent# This is the single full-resolution latent, compatible with the VAE decoder
 
         if output_type == "latent":
             image = generated_latents
@@ -1028,6 +718,25 @@ class MultiscaleCausalDiTForImageGeneration:
                 # not technically necessary, but returns the pipeline to its original state
 
         return image
+    
+    # Generate pyramid of residuals, use for both noise and data
+    def generate_laplacian_pyramid(self, max_res_data, num_stages, scaling_factor=2):
+        downsampled_data = [max_res_data]
+        width = max_res_data.shape[-1]
+        height = max_res_data.shape[-2]
+        # Calculate downsampled
+        for _ in range(num_stages - 1):
+            width //= scaling_factor
+            height //= scaling_factor
+            downsampled_data.append(F.interpolate(downsampled_data[-1], size=(height, width), mode='bilinear') * 2)
+        laplacian_data = [downsampled_data[-1]] # The lowest resolution remains the same
+        # Calculate residuals
+        for i in range(num_stages - 1):
+            height *= scaling_factor
+            width *= scaling_factor
+            upsampled = F.interpolate(downsampled_data[-1-i], size=(height, width), mode='bilinear') * 2
+            laplacian_data.append(downsampled_data[-2-i] - upsampled)
+        return laplacian_data # List of tensors, ordered min_res to max_res
 
     def decode_latent(self, latents, save_memory=True, inference_multigpu=False):
         # only the main process needs vae decoding
