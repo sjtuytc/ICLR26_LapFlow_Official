@@ -240,6 +240,13 @@ class PyramidDiTForVideoGeneration:
         load_result = self.vae.load_state_dict(loaded_checkpoint)
         print(f"Load the VAE from {vae_checkpoint_path}, load result: {load_result}")
 
+    # Sample stage number as stage is now the same for the whole batch
+    @torch.no_grad()
+    def determine_stage(self, stage_weights):
+        total_weight = sum(stage_weights)
+        stage_probs = [w / total_weight for w in stage_weights]
+        return torch.multinomial(stage_probs, 1).item()
+
     @torch.no_grad()
     def add_pyramid_noise(
         self, 
@@ -264,6 +271,7 @@ class PyramidDiTForVideoGeneration:
 
         stages = len(self.stages)
         tot_samples = noise.shape[0]
+        batch_size = tot_samples
         assert tot_samples % (int(sum(sample_ratios))) == 0
         assert stages == len(sample_ratios)
         
@@ -283,16 +291,8 @@ class PyramidDiTForVideoGeneration:
             
         noise_list = list(reversed(noise_list))   # make sure from low res to high res
         
-        # To calculate the padding batchsize and column size
-        batch_size = tot_samples // int(sum(sample_ratios))
-        column_size = int(sum(sample_ratios))
-        
-        column_to_stage = {}
-        i_sum = 0
-        for i_s, column_num in enumerate(sample_ratios):
-            for index in range(i_sum, i_sum + column_num):
-                column_to_stage[index] = i_s
-            i_sum += column_num
+        # In this version a single stage is used for the entire batch
+        batch_stage = self.determine_stage(sample_ratios)
 
         noisy_latents_list = []
         ratios_list = []
@@ -300,27 +300,23 @@ class PyramidDiTForVideoGeneration:
         timesteps_list = []
         training_steps = self.scheduler.config.num_train_timesteps
 
-        # from low resolution to high resolution
-        for index in range(column_size):
-            i_s = column_to_stage[index] # Number of stage (0-2)
-            clean_latent = latents_list[i_s][index::column_size]   # [bs, c, t, h, w]
-            last_clean_latent = None if i_s == 0 else latents_list[i_s-1][index::column_size]
-            start_sigma = self.scheduler.start_sigmas[i_s]
-            end_sigma = self.scheduler.end_sigmas[i_s]
-            
-            if i_s == 0:
-                start_point = noise_list[i_s][index::column_size]
+        # Construct residual targets
+        for res_num in range(batch_stage + 1):# Stages numbered from 0, for stage i there are (i+1) active resolutions
+            clean_latent = latents_list[res_num]  # [bs, c, t, h, w]
+            last_clean_latent = None if res_num == 0 else latents_list[res_num-1]
+            start_sigma = self.scheduler.start_sigmas[res_num]
+        
+            if res_num == 0:
+                start_point = noise_list[res_num]
+                end_point = clean_latent
             else:
-                # Get the upsampled latent
+                # Get the upsampled latent and residual
                 last_clean_latent = rearrange(last_clean_latent, 'b c t h w -> (b t) c h w')
                 last_clean_latent = F.interpolate(last_clean_latent, size=(last_clean_latent.shape[-2] * 2, last_clean_latent.shape[-1] * 2), mode='nearest')
                 last_clean_latent = rearrange(last_clean_latent, '(b t) c h w -> b c t h w', t=t)
-                start_point = start_sigma * noise_list[i_s][index::column_size] + (1 - start_sigma) * last_clean_latent
-            
-            if i_s == stages - 1:
-                end_point = clean_latent
-            else:
-                end_point = end_sigma * noise_list[i_s][index::column_size] + (1 - end_sigma) * clean_latent
+                clean_residual = clean_latent - last_clean_latent # x - up(down(x))
+                start_point = start_sigma * noise_list[res_num] + (1 - start_sigma) * clean_residual
+                end_point = clean_residual
 
             # To sample a timestep
             u = compute_density_for_timestep_sampling(
@@ -333,8 +329,8 @@ class PyramidDiTForVideoGeneration:
 
             indices = (u * training_steps).long()   # Totally 1000 training steps per stage
             indices = indices.clamp(0, training_steps-1)
-            timesteps = self.scheduler.timesteps_per_stage[i_s][indices].to(device=device)
-            ratios = self.scheduler.sigmas_per_stage[i_s][indices].to(device=device)
+            timesteps = self.scheduler.timesteps_per_stage[res_num][indices].to(device=device)
+            ratios = self.scheduler.sigmas_per_stage[res_num][indices].to(device=device)
 
             while len(ratios.shape) < start_point.ndim:
                 ratios = ratios.unsqueeze(-1)
@@ -342,7 +338,7 @@ class PyramidDiTForVideoGeneration:
             # interpolate the latent
             noisy_latents = ratios * start_point + (1 - ratios) * end_point
 
-            last_cond_noisy_sigma = torch.rand(size=(batch_size,), device=device) * self.corrupt_ratio
+            # TODO revisit last_cond_noisy_sigma = torch.rand(size=(batch_size,), device=device) * self.corrupt_ratio
 
             # [stage1_latent, stage2_latent, ..., stagen_latent], which will be concat after patching
             noisy_latents_list.append([noisy_latents.to(dtype)])
@@ -396,7 +392,7 @@ class PyramidDiTForVideoGeneration:
         return vae_latent_list
 
     @torch.no_grad()
-    def get_vae_latent(self, video, use_temporal_pyramid=True):
+    def get_vae_latent(self, video, use_temporal_pyramid=False):
         if self.load_vae:
             assert video.shape[1] == 3, "The vae is loaded, the input should be raw pixels"
             video = self.vae.encode(video).latent_dist.sample() # [b c t h w]
@@ -405,15 +401,13 @@ class PyramidDiTForVideoGeneration:
             # is image
             video = (video - self.vae_shift_factor) * self.vae_scale_factor
         else:
-            # is video
-            video[:, :, :1] = (video[:, :, :1] - self.vae_shift_factor) * self.vae_scale_factor
-            video[:, :, 1:] =  (video[:, :, 1:] - self.vae_video_shift_factor) * self.vae_video_scale_factor
+            raise NotImplementedError("Video generation is not supported!")
         
         # Get the pyramidal stages
         vae_latent_list = self.get_pyramid_latent(video, len(self.stages) - 1)
 
         if use_temporal_pyramid:
-            noisy_latents_list, ratios_list, timesteps_list, targets_list = self.add_pyramid_noise_with_temporal_pyramid(vae_latent_list, self.sample_ratios)
+            raise NotImplementedError("Video generation is not supported!")
         else:
             # Only use the spatial pyramidal (without temporal ar)
             noisy_latents_list, ratios_list, timesteps_list, targets_list = self.add_pyramid_noise(vae_latent_list, self.sample_ratios)
@@ -462,13 +456,12 @@ class PyramidDiTForVideoGeneration:
         else:
             return diffusion_loss, {}
 
-    def __call__(self, video, text, identifier=['video'], use_temporal_pyramid=True, accelerator: Accelerator=None):
+    def __call__(self, video, text, identifier=['video'], use_temporal_pyramid=False, accelerator: Accelerator=None):
         xdim = video.ndim
         device = video.device
 
         if 'video' in identifier:
-            assert 'image' not in identifier
-            is_image = False
+            raise NotImplementedError('Video generation not available')
         else:
             assert 'video' not in identifier
             video = video.unsqueeze(2)  # 'b c h w -> b c 1 h w'
