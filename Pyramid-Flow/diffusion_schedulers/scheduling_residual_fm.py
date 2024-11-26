@@ -51,7 +51,6 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         shift: float = 1.0,     # Following Stable diffusion 3, 
         stages: int = 3,
         stage_range: List = [0, 1/3, 2/3, 1],
-        gamma: float = 1/3,
     ):
         
         self.timestep_ratios = {}           # The timestep ratio for each stage
@@ -65,7 +64,6 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         self.init_sigmas_for_each_stage()
         self.sigma_min = self.sigmas[-1].item()
         self.sigma_max = self.sigmas[0].item()
-        self.gamma = gamma
 
     def init_sigmas(self):
         """
