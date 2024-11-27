@@ -1,3 +1,4 @@
 from .pyramid_dit_for_video_gen_pipeline import PyramidDiTForVideoGeneration
+from .pyramid_causal_dit_for_image_gen_pipeline import MultiscaleCausalDiTForImageGeneration
 from .flux_modules import FluxSingleTransformerBlock, FluxTransformerBlock, FluxTextEncoderWithMask
 from .mmdit_modules import JointTransformerBlock, SD3TextEncoderWithMask

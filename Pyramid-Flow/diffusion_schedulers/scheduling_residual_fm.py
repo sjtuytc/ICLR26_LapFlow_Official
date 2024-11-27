@@ -200,6 +200,12 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
             self._step_index = self.index_for_timestep(timestep)
         else:
             self._step_index = self._begin_index
+    
+    def scale_start_point(self, start_point_unscaled, stage_num):
+        return start_point_unscaled * (1 - self.start_sigmas[stage_num])
+    
+    def unscale_end_point(self, end_point_scaled, stage_num):
+        return end_point_scaled / (1 - self.start_sigmas[stage_num])
 
     def step(
         self,

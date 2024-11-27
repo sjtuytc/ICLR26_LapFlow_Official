@@ -295,7 +295,7 @@ class MultiscaleCausalDiTForImageGeneration:
 
         # Construct residual targets
         for res_num in range(batch_stage + 1):# Stages numbered from 0, for stage i there are (i+1) active resolutions
-            start_point = noise_list[res_num]# [bs, c, t, h, w]
+            start_point = self.scheduler.scale_start_point(noise_list[res_num], res_num)# Scale by 1-t_i
             end_point = latents_list[res_num]# [bs, c, t, h, w]
 
             while len(ratio.shape) < start_point.ndim:
@@ -310,7 +310,7 @@ class MultiscaleCausalDiTForImageGeneration:
             noisy_latents_list.append([noisy_latents.to(dtype)])
             ratios_list.append(ratio.to(dtype))
             timesteps_list.append(timestep.to(dtype))
-            targets_list.append(start_point - end_point)     # The standard rectified flow matching objective
+            targets_list.append(self.scheduler.unscale_end_point(end_point, res_num) - start_point) # The standard rectified flow matching objective
 
         return noisy_latents_list, ratios_list, timesteps_list, targets_list
 
@@ -502,8 +502,9 @@ class MultiscaleCausalDiTForImageGeneration:
         generator: Optional[Union[torch.Generator, List[torch.Generator]]] = None,
     ):
         stages = self.stages
+        scheduler = self.scheduler
         intermed_latents = []
-        initial_latents = [l.clone() for l in latents]# Save initial Laplacian noise
+        initial_latents = [scheduler.scale_start_point(latents[i]) for i in range(len(latents))]# Save initial Laplacian noise
         latents = [] # This list will grow together with the stage to contain the relevant resolutions
 
         for i_s in range(len(stages)):
