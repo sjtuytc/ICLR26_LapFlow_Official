@@ -21,7 +21,7 @@ local_output*
 *.ipynb
 
 exp*
-data*
+data/*
 exp/
 data/
 
@@ -40,3 +40,5 @@ DiT/pretrained_ckpts/*
 
 Pyramid-Flow/pretrained_models/*
 Pyramid-Flow/results/*
+Pyramid-Flow/wandb/*
+Pyramid-Flow/wandb
