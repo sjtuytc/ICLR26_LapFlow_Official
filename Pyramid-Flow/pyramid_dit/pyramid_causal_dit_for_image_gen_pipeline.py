@@ -70,7 +70,7 @@ def build_pyramid_dit(
     gradient_checkpointing_ratio: float = 0.6,
 ):
     model_dtype = torch.float32 if use_mixed_training else torch_dtype
-    if model_name == "causal_flux":
+    if model_name == "pyramid_flux":
         dit = MultiscaleCasualFluxTransformer.from_pretrained(
             model_path, torch_dtype=model_dtype,
             use_gradient_checkpointing=use_gradient_checkpointing, 
@@ -79,7 +79,7 @@ def build_pyramid_dit(
             interp_condition_pos=interp_condition_pos, axes_dims_rope=[16, 24, 24],
         )
     else:
-        raise NotImplementedError(f"Unsupported DiT architecture, please set the model_name to `causal_flux`")
+        raise NotImplementedError(f"Unsupported DiT architecture, please set the model_name to `pyramid_flux`")
 
     return dit
 
@@ -109,7 +109,7 @@ class MultiscaleCausalDiTForImageGeneration:
         The pyramid dit for both image and video generation, The running class wrapper
         This class is mainly for fixed unit implementation: 1 + n + n + n
     """
-    def __init__(self, model_path, model_dtype='bf16', model_name='causal_flux', use_gradient_checkpointing=False, 
+    def __init__(self, model_path, model_dtype='bf16', model_name='pyramid_flux', use_gradient_checkpointing=False, 
         return_log=True, model_variant="diffusion_transformer_768p", timestep_shift=1.0, stage_range=[0, 1/3, 2/3, 1],
         sample_ratios=[1, 1, 1], scheduler_gamma=1/3, use_mixed_training=False, use_flash_attn=False, 
         load_text_encoder=True, load_vae=True, max_temporal_length=31, frame_per_unit=1, use_temporal_causal=True, 
@@ -155,7 +155,7 @@ class MultiscaleCausalDiTForImageGeneration:
         self.load_vae = load_vae
         
         # For the image latent
-        if model_name == "causal_flux":
+        if model_name == "pyramid_flux":
             self.vae_shift_factor = -0.04
             self.vae_scale_factor = 1 / 1.8726
         elif model_name == "pyramid_mmdit":
@@ -647,7 +647,7 @@ class MultiscaleCausalDiTForImageGeneration:
             torch.distributed.broadcast(prompt_attention_mask, global_src_rank, group=get_sequence_parallel_group())
 
         # Create the initial random noise
-        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "causal_flux" else  self.dit.config.in_channels
+        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "pyramid_flux" else  self.dit.config.in_channels
         # Get the maximum resolution latents
         latents_max_res = self.prepare_latents(
             batch_size * num_images_per_prompt,
