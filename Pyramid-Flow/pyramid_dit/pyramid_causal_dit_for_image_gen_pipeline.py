@@ -237,7 +237,7 @@ class MultiscaleCausalDiTForImageGeneration:
     @torch.no_grad()
     def determine_stage(self, stage_weights):
         total_weight = sum(stage_weights)
-        stage_probs = [w / total_weight for w in stage_weights]
+        stage_probs = torch.Tensor([w / total_weight for w in stage_weights])
         return torch.multinomial(stage_probs, 1).item()
 
     @torch.no_grad()
@@ -268,7 +268,9 @@ class MultiscaleCausalDiTForImageGeneration:
         assert tot_samples % (int(sum(sample_ratios))) == 0
         assert stages == len(sample_ratios)
         
+        noise = rearrange(noise, 'b c t h w -> (b t) c h w')
         noise_list = self.generate_laplacian_pyramid(noise, stages)  # make sure from low res to high res
+        noise_list = [rearrange(n, '(b t) c h w -> b c t h w', t=t) for n in noise_list]
         
         # In this version a single stage is used for the entire batch
         batch_stage = self.determine_stage(sample_ratios)
@@ -276,7 +278,6 @@ class MultiscaleCausalDiTForImageGeneration:
         noisy_latents_list = []
         ratios_list = []
         targets_list = []
-        timesteps_list = []
         training_steps = self.scheduler.config.num_train_timesteps
 
         # For each datapoint in the batch the timestep should be consistent across resolutions
@@ -292,6 +293,7 @@ class MultiscaleCausalDiTForImageGeneration:
         indices = indices.clamp(0, training_steps-1)
         timestep = self.scheduler.timesteps_per_stage[batch_stage][indices].to(device=device)
         ratio = self.scheduler.sigmas_per_stage[batch_stage][indices].to(device=device)
+        timesteps_list = [timestep]
 
         # Construct residual targets
         for res_num in range(batch_stage + 1):# Stages numbered from 0, for stage i there are (i+1) active resolutions
@@ -309,7 +311,6 @@ class MultiscaleCausalDiTForImageGeneration:
             # [stage1_latent, stage2_latent, ..., stagen_latent], which will be concat after patching
             noisy_latents_list.append([noisy_latents.to(dtype)])
             ratios_list.append(ratio.to(dtype))
-            timesteps_list.append(timestep.to(dtype))
             targets_list.append(self.scheduler.unscale_end_point(end_point, res_num) - start_point) # The standard rectified flow matching objective
 
         return noisy_latents_list, ratios_list, timesteps_list, targets_list
@@ -370,7 +371,10 @@ class MultiscaleCausalDiTForImageGeneration:
             raise NotImplementedError("Video generation is not supported!")
         
         # Get the laplacian stages
+        temp = video.shape[2]
+        video = rearrange(video, 'b c t h w -> (b t) c h w')
         vae_latent_list = self.generate_laplacian_pyramid(video, len(self.stages))  # self.get_pyramid_latent(video, len(self.stages) - 1)
+        vae_latent_list = [rearrange(l, '(b t) c h w -> b c t h w', t=temp) for l in vae_latent_list]
 
         if use_temporal_pyramid:
             raise NotImplementedError("Video generation is not supported!")
@@ -447,11 +451,11 @@ class MultiscaleCausalDiTForImageGeneration:
 
         # DiT forward
         model_preds_list = self.dit(
-            sample=noisy_latents_list,
-            timestep_ratio=timesteps,
-            encoder_hidden_states=prompt_embeds,
-            encoder_attention_mask=prompt_attention_mask,
-            pooled_projections=pooled_prompt_embeds,
+            sample_S1BCTHW=noisy_latents_list,
+            timestep_ratio_B=timesteps,
+            encoder_hidden_states_BND=prompt_embeds,
+            encoder_attention_mask_BN=prompt_attention_mask,
+            pooled_projections_BD=pooled_prompt_embeds,
         )
 
         # calculate the loss
