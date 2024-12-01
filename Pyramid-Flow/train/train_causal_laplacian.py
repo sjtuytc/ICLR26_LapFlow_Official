@@ -106,7 +106,7 @@ def get_args():
 
     # The training manner config
     parser.add_argument('--use_flash_attn', action='store_true')
-    parser.add_argument('--use_temporal_causal', action='store_true', default=True)
+    parser.add_argument('--use_temporal_causal', action='store_true', default=False)
     parser.add_argument('--interp_condition_pos', action='store_true', default=True)
     parser.add_argument('--sync_video_input', action='store_true', help="whether to sync the video input")
     parser.add_argument('--load_text_encoder', action='store_true', help="whether to load the text encoder during training")
