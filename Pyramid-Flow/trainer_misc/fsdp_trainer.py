@@ -108,7 +108,7 @@ def train_one_epoch_with_fsdp(
                     grad_norm = accelerator.clip_grad_norm_(params_to_clip, clip_grad)
                 
                 # To deal with the abnormal data point
-                if train_loss >= 2.0:
+                if train_loss >= 200.0:
                     print(f"The ERROR data sample, finding extreme high loss {train_loss}, skip updating the parameters", force=True)
                     # zero out the gradient, do not update
                     optimizer.zero_grad()

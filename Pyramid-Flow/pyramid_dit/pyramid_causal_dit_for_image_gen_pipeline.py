@@ -407,9 +407,9 @@ class MultiscaleCausalDiTForImageGeneration:
 
             return text['prompt_embeds'], text['prompt_attention_mask'], text['pooled_prompt_embeds']
 
-    def calculate_loss(self, model_preds_list, targets_list):
+    def calculate_loss(self, model_preds_list, targets_list, scale_loss=True):
         loss_list = []
-    
+        default_loss_scale = None
         for model_pred, target in zip(model_preds_list, targets_list):
             # Compute the loss.
             loss_weight = torch.ones_like(target)
@@ -418,6 +418,11 @@ class MultiscaleCausalDiTForImageGeneration:
                 (loss_weight.float() * (model_pred.float() - target.float()) ** 2).reshape(target.shape[0], -1),
                 1,
             )
+
+            if scale_loss and default_loss_scale is None:
+                default_loss_scale = loss.norm().detach()
+            if scale_loss and default_loss_scale is not None:
+                loss = loss / loss.norm().detach() * default_loss_scale
             loss_list.append(loss)
 
         diffusion_loss = torch.cat(loss_list, dim=0).mean()
