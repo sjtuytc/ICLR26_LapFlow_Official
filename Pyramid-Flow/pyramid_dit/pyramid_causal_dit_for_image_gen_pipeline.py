@@ -292,26 +292,30 @@ class MultiscaleCausalDiTForImageGeneration:
         indices = (u * training_steps).long()   # Totally 1000 training steps per stage
         indices = indices.clamp(0, training_steps-1)
         timestep = self.scheduler.timesteps_per_stage[batch_stage][indices].to(device=device)
-        ratio = self.scheduler.sigmas_per_stage[batch_stage][indices].to(device=device)
+        ratio = self.scheduler.sigmas_per_stage[batch_stage][indices].to(device=device) # This is the noise level
         timesteps_list = [timestep]
 
         # Construct residual targets
         for res_num in range(batch_stage + 1):# Stages numbered from 0, for stage i there are (i+1) active resolutions
-            start_point = self.scheduler.scale_start_point(noise_list[res_num], res_num)# Scale by 1-t_i
+            start_point = noise_list[res_num]
             end_point = latents_list[res_num]# [bs, c, t, h, w]
+
+            start_sigma = self.scheduler.start_sigmas[res_num] # t_i
 
             while len(ratio.shape) < start_point.ndim:
                 ratio = ratio.unsqueeze(-1)
 
-            # interpolate the latent
-            noisy_latents = ratio * start_point + (1 - ratio) * end_point
-
+            # interpolate the latent, different for lowest resolution and others
+            if res_num > 0:
+                noisy_latents = ratio * start_point + (1 - ratio - start_sigma) / (1 - start_sigma) * end_point # Interpolation formula
+                targets_list.append(end_point / (1 - start_sigma) - start_point)
+            else:
+                noisy_latents = ratio * start_point + (1 - ratio) * end_point# t * n + (1-t) * x
+                targets_list.append(end_point - start_point)
             # TODO revisit last_cond_noisy_sigma = torch.rand(size=(batch_size,), device=device) * self.corrupt_ratio
-
             # [stage1_latent, stage2_latent, ..., stagen_latent], which will be concat after patching
             noisy_latents_list.append([noisy_latents.to(dtype)])
             ratios_list.append(ratio.to(dtype))
-            targets_list.append(self.scheduler.unscale_end_point(end_point, res_num) - start_point) # The standard rectified flow matching objective
 
         return noisy_latents_list, ratios_list, timesteps_list, targets_list
 
