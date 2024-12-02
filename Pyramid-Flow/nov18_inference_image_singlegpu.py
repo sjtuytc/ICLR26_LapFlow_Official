@@ -65,4 +65,4 @@ with torch.no_grad(), torch.cuda.amp.autocast(enabled=True if model_dtype != 'fp
     )
 
 # Save the generated image
-images[0].save("results/text_to_image_sample.png")
+images[0].save(os.path.join(model_path, "text_to_image_sample.png"))
