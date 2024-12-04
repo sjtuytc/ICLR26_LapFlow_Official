@@ -111,6 +111,7 @@ def get_args():
     parser.add_argument('--sync_video_input', action='store_true', help="whether to sync the video input")
     parser.add_argument('--load_text_encoder', action='store_true', help="whether to load the text encoder during training")
     parser.add_argument('--load_vae', action='store_true', help="whether to load the video vae during training")
+    parser.add_argument('--from_scratch', action='store_true', help="train from scratch")
 
     # Sequence Parallel config
     parser.add_argument('--use_sequence_parallel', action='store_true')
@@ -243,6 +244,7 @@ def build_model_runner(args):
         corrupt_ratio=args.corrupt_ratio,
         interp_condition_pos=args.interp_condition_pos,
         video_sync_group=args.video_sync_group,
+        from_scratch=args.from_scratch,
     )
     
     if args.dit_pretrained_weight:

@@ -67,7 +67,8 @@ def build_pyramid_dit(
     use_gradient_checkpointing: bool = False,
     use_temporal_causal: bool = True,
     gradient_checkpointing_ratio: float = 0.6,
-):
+    from_scratch: bool = False,
+):  
     model_dtype = torch.float32 if use_mixed_training else torch_dtype
     if model_name == "pyramid_flux":
         dit = PyramidFluxTransformer.from_pretrained(
@@ -77,6 +78,20 @@ def build_pyramid_dit(
             use_flash_attn=use_flash_attn, use_temporal_causal=use_temporal_causal,
             interp_condition_pos=interp_condition_pos, axes_dims_rope=[16, 24, 24],
         )
+        if from_scratch:
+            refer_dit = dit
+            dit = PyramidFluxTransformer(patch_size=refer_dit.patch_size, in_channels=refer_dit.out_channels, 
+                        num_layers=refer_dit.num_layers // 2, num_single_layers=refer_dit.num_single_layers // 2, 
+                        attention_head_dim=refer_dit.config.attention_head_dim, 
+                        num_attention_heads=refer_dit.config.num_attention_heads // 2,
+                        joint_attention_dim=refer_dit.config.joint_attention_dim, 
+                        pooled_projection_dim=refer_dit.config.pooled_projection_dim, 
+                        axes_dims_rope=refer_dit.config.axes_dims_rope, 
+                        use_flash_attn=refer_dit.use_flash_attn, 
+                        use_temporal_causal=refer_dit.use_temporal_causal, 
+                        interp_condition_pos=refer_dit.interp_condition_pos, 
+                        use_gradient_checkpointing= refer_dit.gradient_checkpointing, 
+                        gradient_checkpointing_ratio= refer_dit.gradient_checkpointing_ratio)
     elif model_name == "pyramid_mmdit":
         dit = PyramidDiffusionMMDiT.from_pretrained(
             model_path, torch_dtype=model_dtype, use_gradient_checkpointing=use_gradient_checkpointing, 
@@ -120,7 +135,8 @@ class PyramidDiTForVideoGeneration:
         return_log=True, model_variant="diffusion_transformer_768p", timestep_shift=1.0, stage_range=[0, 1/3, 2/3, 1],
         sample_ratios=[1, 1, 1], scheduler_gamma=1/3, use_mixed_training=False, use_flash_attn=False, 
         load_text_encoder=True, load_vae=True, max_temporal_length=31, frame_per_unit=1, use_temporal_causal=True, 
-        corrupt_ratio=1/3, interp_condition_pos=True, stages=[1, 2, 4], video_sync_group=8, gradient_checkpointing_ratio=0.6, **kwargs,
+        corrupt_ratio=1/3, interp_condition_pos=True, stages=[1, 2, 4], video_sync_group=8, 
+        gradient_checkpointing_ratio=0.6, from_scratch=False, **kwargs,
     ):
         super().__init__()
 
@@ -137,12 +153,14 @@ class PyramidDiTForVideoGeneration:
 
         dit_path = os.path.join(model_path, model_variant)
 
+        self.from_scratch = from_scratch
         # The dit
         self.dit = build_pyramid_dit(
             model_name, dit_path, torch_dtype, 
             use_flash_attn=use_flash_attn, use_mixed_training=use_mixed_training,
             interp_condition_pos=interp_condition_pos, use_gradient_checkpointing=use_gradient_checkpointing,
             use_temporal_causal=use_temporal_causal, gradient_checkpointing_ratio=gradient_checkpointing_ratio,
+            from_scratch = from_scratch,
         )
 
         # The text encoder

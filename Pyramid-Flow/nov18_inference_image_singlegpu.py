@@ -39,11 +39,12 @@ model = PyramidDiTForVideoGeneration(
     model_variant=variant,
 )
 
-save_path = model_path
-if test_local:
-    save_path = "results/checkpoint-40000"
-    model_path = os.path.join(save_path, "pytorch_model.bin")
-    model.load_checkpoint(model_path)
+save_path = os.path.join(model_path, "dec3_baseline_weight")
+os.makedirs(save_path, exist_ok=True)
+# if test_local:
+#     save_path = "results/checkpoint-40000"
+#     model_path = os.path.join(save_path, "pytorch_model.bin")
+#     model.load_checkpoint(model_path)
 
 model.vae.to("cuda")
 model.dit.to("cuda")
