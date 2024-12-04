@@ -571,6 +571,55 @@ def main(args):
     accelerator.wait_for_everyone()
 
     for epoch in range(first_epoch, args.epochs):
+        
+        # add evaluation visualization 
+        # for each epoch
+        if accelerator.is_main_process and args.report_to == "wandb":
+        
+            imagenet_root = "data/imagenet-100/"
+            synword_path = os.path.join(imagenet_root, "synset_words.txt")
+            def load_synset_mapping(synset_file):
+                synset_mapping = {}
+                with open(synset_file, "r") as file:
+                    for line in file:
+                        # Split by tab
+                        parts = line.strip().split(" ")
+                        synset_id = parts[0]  # The synset ID
+                        label = parts[1].replace(",", "") # The human-readable label
+                        synset_mapping[synset_id] = label
+                return synset_mapping
+            
+            def make_grid(images, rows, cols):
+                w, h = images[0].size
+                grid = Image.new('RGB', size=(cols*w, rows*h))
+                for i, image in enumerate(images):
+                    grid.paste(image, box=(i%cols*w, i//cols*h))
+                return grid
+
+            synset_mapping = load_synset_mapping(synword_path)
+            prompt_list = list(synset_mapping.values())[:100]
+            prompt_list = prompt_list[:16]
+            with torch.no_grad(), torch.cuda.amp.autocast(enabled=True , dtype=torch.bfloat16):
+                images = runner.generate(
+                    prompt = prompt_list,
+                    num_inference_steps=[20, 20, 20],
+                    height=256,
+                    width=256,
+                    temp=1,
+                    guidance_scale=9.0,        
+                    output_type="pil",
+                    save_memory=False, 
+                    generator=torch.manual_seed(0),
+                    negative_prompt=[''] * 16
+                )
+            # make grid
+            image_grid = make_grid(images, 4, 4)
+            wandb_tracker = accelerator.get_tracker("wandb")
+            wandb_tracker.log({"samples": wandb.Image(image_grid)}, step=epoch * num_training_steps_per_epoch)
+            
+        
+        accelerator.wait_for_everyone()
+        
         train_stats = train_one_epoch_with_fsdp(
             runner, 
             model_ema,
