@@ -200,7 +200,7 @@ def get_parameter_groups(model, weight_decay=1e-5, base_lr=1e-4, skip_list=(), g
         parameter_group_vars[group_name]["params"].append(param)
         parameter_group_names[group_name]["params"].append(name)
 
-    print("Param groups = %s" % json.dumps(parameter_group_names, indent=2))
+    # print("Param groups = %s" % json.dumps(parameter_group_names, indent=2))
     return list(parameter_group_vars.values())
 
 

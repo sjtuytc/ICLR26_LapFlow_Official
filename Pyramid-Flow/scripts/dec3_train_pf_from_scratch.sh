@@ -9,11 +9,12 @@ SHARD_STRATEGY=zero2   # zero2 or zero3
 VIDEO_SYNC_GROUP=8     # values in [4, 8, 16] The number of process that accepts the same input video, used for temporal pyramid AR training.
 MODEL_NAME=pyramid_flux   # The model name, `pyramid_flux` or `pyramid_mmdit`
 VARIANT=diffusion_transformer_image  # The DiT Variant
-OUTPUT_DIR=./results/dec3_pf_from_scratch    # The checkpoint saving dir
-BATCH_SIZE=48    # It should satisfy batch_size % 4 == 0
+OUTPUT_DIR=./results/dec4_pf_from_scratch    # The checkpoint saving dir
+BATCH_SIZE=24    # It should satisfy batch_size % 4 == 0
 GRAD_ACCU_STEPS=2
 RESOLUTION="192p"     # 384p or 768p / 192p for imagenet-256
 NUM_FRAMES=16         # e.g., 16 for 5s, 32 for 10s
+CUDA_VISIBLE_DEVICES=1,2,3,4,5,6,7
 
 # For the 768p version, make sure to add the args:  --gradient_checkpointing
 
@@ -49,9 +50,10 @@ torchrun --nproc_per_node $GPUS \
     --lr 5e-5 \
     --warmup_steps 1000 \
     --epochs 1000 \
-    --iters_per_epoch 2000 \
+    --iters_per_epoch 200 \
     --print_freq 40 \
     --save_ckpt_freq 1 \
     --load_vae \
     --report_to wandb \
-    --from_scratch
+    --from_scratch \
+    --experiment_name "Pyramid-Flow-From-Scratch"

@@ -175,6 +175,7 @@ def get_args():
     # Dataset parameters
     parser.add_argument('--output_dir', type=str, default='',
                         help='path where to save, empty for no saving')
+    parser.add_argument('--experiment_name', type=str, default='', help='experiment name to wandb log')
     parser.add_argument('--logging_dir', type=str, default='log', help='path where to tensorboard log')
     parser.add_argument(
         "--report_to",
@@ -494,7 +495,7 @@ def main(args):
 
     # Create the Optimizer
     optimizer = create_optimizer(args, runner.dit)
-    logger.info(f"optimizer: {optimizer}")
+    # logger.info(f"optimizer: {optimizer}")
 
     # Create the LR scheduler
     num_training_steps_per_epoch = args.iters_per_epoch
@@ -550,7 +551,13 @@ def main(args):
         model_ema.to(device).to(dtype=weight_dtype)
 
     if accelerator.is_main_process:
-        accelerator.init_trackers(os.path.basename(args.output_dir), config=vars(args))
+        if args.report_to == "wandb":
+            date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
+            experiment_name = date_string + "_" + args.experiment_name
+            init_kwargs = {"wandb": {"name": experiment_name}}
+            accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
+        else:
+            accelerator.init_trackers(os.path.basename(args.output_dir), config=vars(args))
 
     # Report the training info
     total_batch_size = args.batch_size * accelerator.num_processes * args.gradient_accumulation_steps
@@ -599,19 +606,22 @@ def main(args):
             synset_mapping = load_synset_mapping(synword_path)
             prompt_list = list(synset_mapping.values())[:100]
             prompt_list = prompt_list[:16]
-            with torch.no_grad(), torch.cuda.amp.autocast(enabled=True , dtype=torch.bfloat16):
-                images = runner.generate(
-                    prompt = prompt_list,
-                    num_inference_steps=[20, 20, 20],
-                    height=256,
-                    width=256,
-                    temp=1,
-                    guidance_scale=9.0,        
-                    output_type="pil",
-                    save_memory=False, 
-                    generator=torch.manual_seed(0),
-                    negative_prompt=[''] * 16
-                )
+            images = []
+            with torch.no_grad(), torch.amp.autocast('cuda', enabled=True, dtype=torch.bfloat16):
+                for prompt in prompt_list:
+                    one_image = runner.generate(
+                        prompt = prompt,
+                        num_inference_steps=[20, 20, 20],
+                        height=256,
+                        width=256,
+                        temp=1,
+                        guidance_scale=9.0,        
+                        output_type="pil",
+                        save_memory=False, 
+                        generator=torch.cuda.manual_seed(0),
+                        negative_prompt=''
+                    )
+                    images.append(one_image[0])
             # make grid
             image_grid = make_grid(images, 4, 4)
             wandb_tracker = accelerator.get_tracker("wandb")

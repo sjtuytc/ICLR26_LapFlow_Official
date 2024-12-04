@@ -1135,7 +1135,9 @@ class PyramidDiTForVideoGeneration:
             torch.distributed.broadcast(prompt_attention_mask, global_src_rank, group=get_sequence_parallel_group())
 
         # Create the initial random noise
-        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "pyramid_flux" else  self.dit.config.in_channels
+        model = self.dit.module if isinstance(self.dit, torch.nn.parallel.DistributedDataParallel) else self.dit
+        num_channels_latents = (model.config.in_channels // 4) if self.model_name == "pyramid_flux" else  model.config.in_channels
+            
         latents = self.prepare_latents(
             batch_size * num_images_per_prompt,
             num_channels_latents,
