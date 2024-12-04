@@ -220,7 +220,7 @@ def build_model_runner(args):
 
     print(f"Load the {model_name} model checkpoint from path: {model_path}, using dtype {model_dtype}")
     sample_ratios = [1, 1, 1]  # The sample_ratios of each stage
-    assert args.batch_size % int(sum(sample_ratios)) == 0, "The batchsize should be diivided by sum(sample_ratios)"
+    # assert args.batch_size % int(sum(sample_ratios)) == 0, "The batchsize should be diivided by sum(sample_ratios)"
     runner = MultiscaleCausalDiTForImageGeneration(
         model_path,
         model_dtype,

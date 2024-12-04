@@ -62,28 +62,28 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
 
         # self.init_sigmas()
         self.init_sigmas_for_each_stage()
-        self.sigma_min = self.sigmas[-1].item()
-        self.sigma_max = self.sigmas[0].item()
+        # self.sigma_min = self.sigmas[-1].item()
+        # self.sigma_max = self.sigmas[0].item()
 
     def init_sigmas(self):
         """
             initialize the global timesteps and sigmas
         """
         num_train_timesteps = self.config.num_train_timesteps
-        shift = self.config.shift
+        # shift = self.config.shift
 
-        timesteps = np.linspace(1, num_train_timesteps, num_train_timesteps, dtype=np.float32)[::-1].copy()
+        timesteps = np.linspace(0, 1, num_train_timesteps, dtype=np.float32).copy()# Global time, 0 to 1
         timesteps = torch.from_numpy(timesteps).to(dtype=torch.float32)
 
-        sigmas = timesteps / num_train_timesteps
-        sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)
+        # sigmas = timesteps / num_train_timesteps
+        # sigmas = shift * sigmas / (1 + (shift - 1) * sigmas)
 
-        self.timesteps = sigmas * num_train_timesteps
+        self.timesteps = timesteps# sigmas * num_train_timesteps
 
         self._step_index = None
         self._begin_index = None
 
-        self.sigmas = sigmas.to("cpu")  # to avoid too much CPU/GPU communication
+        # self.sigmas = sigmas.to("cpu")  # to avoid too much CPU/GPU communication
 
     def init_sigmas_for_each_stage(self):
         """
@@ -91,36 +91,17 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         """
         self.init_sigmas()
 
-        stage_distance = []
         stages = self.config.stages
         training_steps = self.config.num_train_timesteps
         stage_range = self.config.stage_range
 
-        # Init the start and end point of each stage
-        for i_s in range(stages):
-            # To decide the start and ends point
-            start_indice = int(stage_range[i_s] * training_steps)
-            start_indice = max(start_indice, 0)
-            start_sigma = self.sigmas[start_indice].item()
-            end_sigma = 0.0
-
-            stage_distance.append(start_sigma - end_sigma)
-            self.start_sigmas[i_s] = start_sigma
-            self.end_sigmas[i_s] = end_sigma
-
-        # Determine the timesteps and sigmas for each stage
-        for i_s in range(stages):
-            timestep_max = self.timesteps[int(stage_range[i_s] * training_steps)]
-            timestep_min = 0
-            
-            timesteps = np.linspace(
-                timestep_max, timestep_min, training_steps + 1,
-            )
-            self.timesteps_per_stage[i_s] = timesteps[:-1] if isinstance(timesteps, torch.Tensor) else torch.from_numpy(timesteps[:-1])
-            stage_sigmas = np.linspace(
-                1, 0, training_steps + 1,
-            )
-            self.sigmas_per_stage[i_s] = torch.from_numpy(stage_sigmas[:-1])
+        self.timesteps_per_stage = [] # Timesteps
+        self.start_timesteps = [] # Helper with starts t_i
+        for stage in range(stages):
+            start_index = int(stage_range[stage] * training_steps)# First timestep of stage index
+            self.timesteps_per_stage.append(self.timesteps[start_index:].clone())# Take all relevant timesteps
+            self.start_timesteps.append(self.timesteps[start_index])
+        assert(self.start_timesteps[0] == 0)# Sanity check
 
     @property
     def step_index(self):

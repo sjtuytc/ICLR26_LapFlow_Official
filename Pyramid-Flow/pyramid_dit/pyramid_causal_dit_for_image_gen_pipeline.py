@@ -265,8 +265,6 @@ class MultiscaleCausalDiTForImageGeneration:
         stages = len(self.stages)
         tot_samples = noise.shape[0]
         batch_size = tot_samples
-        assert tot_samples % (int(sum(sample_ratios))) == 0
-        assert stages == len(sample_ratios)
         
         noise = rearrange(noise, 'b c t h w -> (b t) c h w')
         noise_list = self.generate_laplacian_pyramid(noise, stages)  # make sure from low res to high res
@@ -276,9 +274,8 @@ class MultiscaleCausalDiTForImageGeneration:
         batch_stage = self.determine_stage(sample_ratios)
 
         noisy_latents_list = []
-        ratios_list = []
         targets_list = []
-        training_steps = self.scheduler.config.num_train_timesteps
+        training_steps_maxres = len(self.scheduler.timesteps_per_stage[batch_stage])# 1000, 667, 334
 
         # For each datapoint in the batch the timestep should be consistent across resolutions
         u = compute_density_for_timestep_sampling(
@@ -289,35 +286,31 @@ class MultiscaleCausalDiTForImageGeneration:
             mode_scale=1.29,
         )
 
-        indices = (u * training_steps).long()   # Totally 1000 training steps per stage
-        indices = indices.clamp(0, training_steps-1)
-        timestep = self.scheduler.timesteps_per_stage[batch_stage][indices].to(device=device)
-        ratio = self.scheduler.sigmas_per_stage[batch_stage][indices].to(device=device) # This is the noise level
-        timesteps_list = [timestep]
+        indices = (u * training_steps_maxres).long()   # Sampling the timestep from the ranfe of the largest active resolution
+        indices = indices.clamp(0, training_steps_maxres-1)
+        t = self.scheduler.timesteps_per_stage[batch_stage][indices].to(device=device) # Timesteps in global time (these are the same for all stages)
+
+        timesteps_list = [t]# This is the timestep in the format [0, 1]
 
         # Construct residual targets
         for res_num in range(batch_stage + 1):# Stages numbered from 0, for stage i there are (i+1) active resolutions
-            start_point = noise_list[res_num]
-            end_point = latents_list[res_num]# [bs, c, t, h, w]
+            start_point = noise_list[res_num]# Pure noise (Residual if res_num > 0)
+            end_point = latents_list[res_num]# [bs, c, t, h, w] - Clean data (Residual if res_num > 0)
 
-            start_sigma = self.scheduler.start_sigmas[res_num] # t_i
+            t_i = self.scheduler.start_timesteps[res_num] # start of stage in global time [0, 0.34, 0.66]
 
-            while len(ratio.shape) < start_point.ndim:
-                ratio = ratio.unsqueeze(-1)
+            while len(t.shape) < start_point.ndim:
+                t = t.unsqueeze(-1)
 
-            # interpolate the latent, different for lowest resolution and others
-            if res_num > 0:
-                noisy_latents = ratio * start_point + (1 - ratio - start_sigma) / (1 - start_sigma) * end_point # Interpolation formula
-                targets_list.append(end_point / (1 - start_sigma) - start_point)
-            else:
-                noisy_latents = ratio * start_point + (1 - ratio) * end_point# t * n + (1-t) * x
-                targets_list.append(end_point - start_point)
+            # interpolate the latent
+            noisy_latents = (t - t_i) / (1 - t_i) * start_point + (1 - t) * end_point# unified for all stages
+            targets = 1 / (1 - t_i) * start_point - end_point# 
+            targets_list.append(targets)
+            noisy_latents_list.append([noisy_latents.to(dtype)]) # [stage1_latent, stage2_latent, ..., stagen_latent], which will be concat after patching
+            
             # TODO revisit last_cond_noisy_sigma = torch.rand(size=(batch_size,), device=device) * self.corrupt_ratio
-            # [stage1_latent, stage2_latent, ..., stagen_latent], which will be concat after patching
-            noisy_latents_list.append([noisy_latents.to(dtype)])
-            ratios_list.append(ratio.to(dtype))
 
-        return noisy_latents_list, ratios_list, timesteps_list, targets_list
+        return noisy_latents_list, timesteps_list, targets_list
 
     def sample_stage_length(self, num_stages, max_units=None):
         max_units_in_training = 1 + ((self.max_temporal_length - 1) // self.frame_per_unit)
@@ -384,9 +377,9 @@ class MultiscaleCausalDiTForImageGeneration:
             raise NotImplementedError("Video generation is not supported!")
         else:
             # Only use the spatial pyramidal (without temporal ar)
-            noisy_latents_list, ratios_list, timesteps_list, targets_list = self.add_pyramid_noise(vae_latent_list, self.sample_ratios)
+            noisy_latents_list, timesteps_list, targets_list = self.add_pyramid_noise(vae_latent_list, self.sample_ratios)
         
-        return noisy_latents_list, ratios_list, timesteps_list, targets_list
+        return noisy_latents_list, timesteps_list, targets_list
 
     @torch.no_grad()
     def get_text_embeddings(self, text, rand_idx, device):
@@ -451,9 +444,9 @@ class MultiscaleCausalDiTForImageGeneration:
             batch_size = len(video)
             rand_idx = torch.rand((batch_size,)) <= self.cfg_rate
             prompt_embeds, prompt_attention_mask, pooled_prompt_embeds = self.get_text_embeddings(text, rand_idx, device)
-            noisy_latents_list, ratios_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid)
+            noisy_latents_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid)
 
-        timesteps = torch.cat([timestep.unsqueeze(-1) for timestep in timesteps_list], dim=-1)
+        timesteps = torch.cat([timestep.unsqueeze(-1) for timestep in timesteps_list], dim=-1) # timesteps in global time
         timesteps = timesteps.reshape(-1)
 
         assert timesteps.shape[0] == prompt_embeds.shape[0]
