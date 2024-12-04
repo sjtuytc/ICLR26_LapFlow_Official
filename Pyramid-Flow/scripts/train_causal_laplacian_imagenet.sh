@@ -4,14 +4,14 @@
 # It enables the autoregressive video generative training with temporal pyramid
 # make sure to set, NUM_FRAMES % VIDEO_SYNC_GROUP == 0; GPUS % VIDEO_SYNC_GROUP == 0
 
-GPUS=1  # The gpu number
+GPUS=6  # The gpu number
 SHARD_STRATEGY=zero2   # zero2 or zero3
 VIDEO_SYNC_GROUP=8     # values in [4, 8, 16] The number of process that accepts the same input video, used for temporal pyramid AR training.
 MODEL_NAME=pyramid_flux   # The model name, `pyramid_flux'
 VARIANT=diffusion_transformer_image  # The DiT Variant
-OUTPUT_DIR=./results    # The checkpoint saving dir
-BATCH_SIZE=12    # It should satisfy batch_size % 4 == 0
-GRAD_ACCU_STEPS=1
+OUTPUT_DIR=./results/dec2_casual_laplacian    # The checkpoint saving dir
+BATCH_SIZE=6    # It should satisfy batch_size % 4 == 0
+GRAD_ACCU_STEPS=2
 RESOLUTION="192p"     # 384p or 768p / 192p for imagenet-256
 NUM_FRAMES=1         # e.g., 16 for 5s, 32 for 10s
 
@@ -21,14 +21,12 @@ torchrun --nproc_per_node $GPUS \
     train/train_causal_laplacian.py \
     --num_workers 8 \
     --task t2i \
-    --use_temporal_causal \
-    --use_temporal_pyramid \
     --interp_condition_pos \
     --sync_video_input \
     --video_sync_group $VIDEO_SYNC_GROUP \
     --load_text_encoder \
     --model_name $MODEL_NAME \
-    --model_path /ssdscratch/scml-shared/hf-models/PyramidFlow/ \
+    --model_path pretrained_models/pyramid_flow_flux_model \
     --anno_file data/imagenet-100/imagenet_100_train_annotation.jsonl \
     --model_dtype bf16 \
     --model_variant $VARIANT \
