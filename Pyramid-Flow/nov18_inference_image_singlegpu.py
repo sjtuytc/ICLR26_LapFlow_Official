@@ -31,20 +31,23 @@ model_path = "pretrained_models/pyramid_flow_flux_model"   # The downloaded chec
 model_name = "pyramid_flux"
 assert os.path.exists(model_path), f"Checkpoint directory {model_path} does not exist"
 model_dtype = 'bf16'
+from_scratch = True
 
 model = PyramidDiTForVideoGeneration(
     model_path,
     model_dtype,
     model_name=model_name,
     model_variant=variant,
+    from_scratch=from_scratch
 )
 
-save_path = os.path.join(model_path, "dec3_baseline_weight")
-os.makedirs(save_path, exist_ok=True)
-# if test_local:
-#     save_path = "results/checkpoint-40000"
-#     model_path = os.path.join(save_path, "pytorch_model.bin")
-#     model.load_checkpoint(model_path)
+if test_local:
+    save_path = "results/dec3_pf_from_scratch/checkpoint-10000"
+    model_path = os.path.join(save_path, "pytorch_model.bin")
+    model.load_checkpoint(model_path)
+else:
+    save_path = os.path.join(model_path, "dec3_baseline_weight")
+    os.makedirs(save_path, exist_ok=True)
 
 model.vae.to("cuda")
 model.dit.to("cuda")
@@ -65,17 +68,22 @@ if test_local:
 else:
     prompt_list = "shoulder and full head portrait of a beautiful 19 year old girl, brunette, smiling, stunning, highly detailed, glamour lighting, HDR, photorealistic, hyperrealism, octane render, unreal engine"
 
-# now support 3 aspect ratios
-resolution_dict = {
-    '1:1' : (1024, 1024),
-    '5:3' : (1280, 768),
-    '3:5' : (768, 1280),
-}
+if not test_local:
+    # now support 3 aspect ratios
+    resolution_dict = {
+        '1:1' : (1024, 1024),
+        '5:3' : (1280, 768),
+        '3:5' : (768, 1280),
+    }
 
-ratio = '1:1'   # 1:1, 5:3, 3:5
+    ratio = '1:1'   # 1:1, 5:3, 3:5
 
-width, height = resolution_dict[ratio]
+    width, height = resolution_dict[ratio]
+else:
+    width, height = 256, 256
 
+save_path = os.path.join(save_path, "samples")
+os.makedirs(save_path, exist_ok=True)
 for prompt in prompt_list:
     with torch.no_grad(), torch.cuda.amp.autocast(enabled=True if model_dtype != 'fp32' else False, dtype=torch_dtype):
         images = model.generate(
