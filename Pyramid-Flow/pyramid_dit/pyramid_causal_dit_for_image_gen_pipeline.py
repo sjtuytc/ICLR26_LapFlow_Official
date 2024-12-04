@@ -265,8 +265,6 @@ class MultiscaleCausalDiTForImageGeneration:
         stages = len(self.stages)
         tot_samples = noise.shape[0]
         batch_size = tot_samples
-        assert tot_samples % (int(sum(sample_ratios))) == 0
-        assert stages == len(sample_ratios)
         
         noise = rearrange(noise, 'b c t h w -> (b t) c h w')
         noise_list = self.generate_laplacian_pyramid(noise, stages)  # make sure from low res to high res
