@@ -303,8 +303,8 @@ class MultiscaleCausalDiTForImageGeneration:
                 t = t.unsqueeze(-1)
 
             # interpolate the latent
-            noisy_latents = (t - t_i) / (1 - t_i) * start_point + (1 - t) * end_point# unified for all stages
-            targets = 1 / (1 - t_i) * start_point - end_point# 
+            noisy_latents = (t - t_i) / (1 - t_i) * end_point + (1 - t) * start_point# unified for all stages
+            targets = 1 / (1 - t_i) * end_point - start_point# FM taget
             targets_list.append(targets)
             noisy_latents_list.append([noisy_latents.to(dtype)]) # [stage1_latent, stage2_latent, ..., stagen_latent], which will be concat after patching
             
@@ -735,14 +735,14 @@ class MultiscaleCausalDiTForImageGeneration:
         for _ in range(num_stages - 1):
             width //= scaling_factor
             height //= scaling_factor
-            downsampled_data.append(F.interpolate(downsampled_data[-1], size=(height, width), mode='bilinear') * 2)
+            downsampled_data.append(F.interpolate(downsampled_data[-1], size=(height, width), mode='bilinear'))
         laplacian_data = [downsampled_data[-1]] # The lowest resolution remains the same
         # Calculate residuals
         for i in range(num_stages - 1):
             height *= scaling_factor
             width *= scaling_factor
-            upsampled = F.interpolate(downsampled_data[-1-i], size=(height, width), mode='bilinear') * 2
-            laplacian_data.append(downsampled_data[-2-i] - upsampled)
+            upsampled = F.interpolate(downsampled_data[-1-i], size=(height, width), mode='nearest')# Up(Down(x_i))
+            laplacian_data.append(downsampled_data[-2-i] - upsampled)# x_i - up(down(x_i))
         return laplacian_data # List of tensors, ordered min_res to max_res
 
     def decode_latent(self, latents, save_memory=True, inference_multigpu=False):
