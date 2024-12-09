@@ -1,4 +1,4 @@
-# implemented by Zelin
+# implemented by Zelin, not used for now because we are using the DiT
 from typing import Any, Dict, List, Optional, Union
 import torch
 import os

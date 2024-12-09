@@ -42,6 +42,8 @@ from .flux_modules import (
     MultiscaleCasualFluxTransformer,
 )
 
+from .dit_modules import MultiScaleDiT_B_4
+
 
 def compute_density_for_timestep_sampling(
     weighting_scheme: str, batch_size: int, logit_mean: float = None, logit_std: float = None, mode_scale: float = None
@@ -77,6 +79,12 @@ def build_pyramid_dit(
             gradient_checkpointing_ratio=gradient_checkpointing_ratio,
             use_flash_attn=use_flash_attn, use_temporal_causal=use_temporal_causal,
             interp_condition_pos=interp_condition_pos, axes_dims_rope=[16, 24, 24],
+        )
+    elif model_name == "dit":
+        dit = MultiScaleDiT_B_4(
+            input_size=[8, 16, 32],  # hard coded for now
+            num_classes=100, # 100 classes hard coded for now
+            in_channels=4
         )
     else:
         raise NotImplementedError(f"Unsupported DiT architecture, please set the model_name to `pyramid_flux`")
