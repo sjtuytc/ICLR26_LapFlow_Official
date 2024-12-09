@@ -20,6 +20,20 @@ from torchvision import transforms
 from torchvision.transforms.functional import InterpolationMode
 from torchvision.transforms import functional as F
 
+# Function to load the synset_words.txt file and create a mapping of synset_id to label
+def load_synset_mapping(synset_file):
+    synset_mapping = {}
+    with open(synset_file, "r") as file:
+        idx = 0
+        for line in file:
+            # Split by tab
+            parts = line.strip().split(" ")
+            synset_id = parts[0]  # The synset ID
+            label = parts[1].replace(",", "") # The human-readable label
+            synset_mapping[label] = idx
+            idx += 1
+    return synset_mapping
+
 
 class ImageTextDataset(Dataset):
     """
@@ -36,6 +50,7 @@ class ImageTextDataset(Dataset):
         self, anno_file, add_normalize=True,
         ratios=[1/1, 3/5, 5/3], 
         sizes=[(1024, 1024), (768, 1280), (1280, 768)],
+        use_cls_id = False,
         crop_mode='random', p_random_ratio=0.0,
     ):  
         # Ratios and Sizes : (w h)
@@ -52,6 +67,14 @@ class ImageTextDataset(Dataset):
                     self.image_annos.append(item)
 
         print(f"Totally Remained {len(self.image_annos)} images")
+        folder_path = os.path.dirname(anno_file[0])
+        self.use_cls_id = use_cls_id
+        if use_cls_id:
+            synword_path = os.path.join(folder_path, "synset_words.txt")
+            self.synset_mapping = load_synset_mapping(synword_path)
+            training_folder_root = os.path.join(folder_path, 'train')
+            self.all_imagenet_100_folders = [f for f in os.listdir(training_folder_root) if os.path.isdir(os.path.join(training_folder_root, f))]
+            assert len(self.all_imagenet_100_folders) == 100, f"Should have 100 folders, but got {len(self.all_imagenet_100_folders)}"
 
         transform_list = [
             transforms.ToTensor(),
@@ -96,8 +119,11 @@ class ImageTextDataset(Dataset):
         try:
             img = Image.open(image_anno['image']).convert("RGB")
             text = image_anno['text']
-
             assert isinstance(text, str), "Text should be str"
+            if self.use_cls_id:
+                folder_name = os.path.basename(os.path.dirname(image_anno['image']))
+                text = self.all_imagenet_100_folders.index(folder_name)
+                assert text >= 0 and text < 100, f"Text should be in [0, 100), but got {text}"
 
             size = self.get_closest_size(img)
             resize_size = self.get_resize_size((img.width, img.height), size)

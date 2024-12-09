@@ -81,6 +81,14 @@ from diffusers.optimization import get_scheduler
 logger = get_logger(__name__)
 
 
+def make_grid(images, rows, cols):
+    w, h = images[0].size
+    grid = Image.new('RGB', size=(cols*w, rows*h))
+    for i, image in enumerate(images):
+        grid.paste(image, box=(i%cols*w, i//cols*h))
+    return grid
+
+
 def get_args():
     parser = argparse.ArgumentParser('Pyramid-Flow Multi-process Training script', add_help=False)
     parser.add_argument('--task', default='t2v', type=str, choices=["t2v", "t2i"], help="Training image generation or video generation")
@@ -94,7 +102,7 @@ def get_args():
     parser.add_argument('--ema_update', action='store_true')
     parser.add_argument('--ema_decay', default=0.9999, type=float, metavar='MODEL', help='ema decay rate')
     parser.add_argument('--load_ema_model', default='', type=str, help='The ema model checkpoint loading')
-    parser.add_argument('--model_name', default='pyramid_flux', type=str, help="The Model Architecture Name", choices=["pyramid_flux", "pyramid_mmdit"])
+    parser.add_argument('--model_name', default='pyramid_flux', type=str, help="The Model Architecture Name", choices=["pyramid_flux", "pyramid_mmdit", "dit"])
     parser.add_argument('--model_path', default='', type=str, help='The pre-trained dit weight path')
     parser.add_argument('--model_variant', default='diffusion_transformer_384p', type=str, help='The dit model variant', choices=['diffusion_transformer_768p', 'diffusion_transformer_384p', 'diffusion_transformer_image'])
     parser.add_argument('--model_dtype', default='bf16', type=str, help="The Model Dtype: bf16 or fp16", choices=['bf16', 'fp16'])
@@ -300,7 +308,6 @@ def build_fsdp_plugin(args):
 
 def main(args):
     logging_dir = Path(args.output_dir, args.logging_dir)
-
     accelerator_project_config = ProjectConfiguration(project_dir=args.output_dir, logging_dir=logging_dir)
 
     # Initialize the Environment variables throught MPI run
@@ -400,7 +407,8 @@ def main(args):
             anno_file, 
             add_normalize=not args.not_add_normalize,
             ratios=image_ratios, 
-            sizes=image_sizes,  
+            sizes=image_sizes,
+            use_cls_id=args.model_name == 'dit'  # dit model uses cls id
         )
 
         train_dataloader = create_image_text_dataloaders(
@@ -582,35 +590,12 @@ def main(args):
         # add evaluation visualization 
         # for each epoch
         if accelerator.is_main_process and args.report_to == "wandb":
-        
-            imagenet_root = "data/imagenet-100/"
-            synword_path = os.path.join(imagenet_root, "synset_words.txt")
-            def load_synset_mapping(synset_file):
-                synset_mapping = {}
-                with open(synset_file, "r") as file:
-                    for line in file:
-                        # Split by tab
-                        parts = line.strip().split(" ")
-                        synset_id = parts[0]  # The synset ID
-                        label = parts[1].replace(",", "") # The human-readable label
-                        synset_mapping[synset_id] = label
-                return synset_mapping
-            
-            def make_grid(images, rows, cols):
-                w, h = images[0].size
-                grid = Image.new('RGB', size=(cols*w, rows*h))
-                for i, image in enumerate(images):
-                    grid.paste(image, box=(i%cols*w, i//cols*h))
-                return grid
-
-            synset_mapping = load_synset_mapping(synword_path)
-            prompt_list = list(synset_mapping.values())[:100]
-            prompt_list = prompt_list[:16]
+            sample_class_labels = torch.tensor([0, 4, 5, 59, 71, 24, 88, 28], device=device)
             images = []
             with torch.no_grad(), torch.amp.autocast('cuda', enabled=True, dtype=torch.bfloat16):
-                for prompt in prompt_list:
-                    one_image = runner.generate(
-                        prompt = prompt,
+                for cls_id in sample_class_labels:
+                    one_image = runner.generate_dit(
+                        cls_id = cls_id,
                         num_inference_steps=[20, 20, 20],
                         height=256,
                         width=256,
@@ -619,11 +604,10 @@ def main(args):
                         output_type="pil",
                         save_memory=False, 
                         generator=torch.cuda.manual_seed(0),
-                        negative_prompt=''
                     )
                     images.append(one_image[0])
             # make grid
-            image_grid = make_grid(images, 4, 4)
+            image_grid = make_grid(images, 2, 4)
             wandb_tracker = accelerator.get_tracker("wandb")
             wandb_tracker.log({"samples": wandb.Image(image_grid)}, step=epoch * num_training_steps_per_epoch)
             
