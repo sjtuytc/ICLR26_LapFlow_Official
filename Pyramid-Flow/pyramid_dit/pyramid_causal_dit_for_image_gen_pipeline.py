@@ -569,169 +569,124 @@ class MultiscaleCausalDiTForImageGeneration:
             intermed_latents.append(latents)
 
         return intermed_latents
-
+    
     @torch.no_grad()
-    def generate(
-        self,
-        prompt: Union[str, List[str]] = None,
+    def generate_dit(self,
+        cls_id: Union[str, List[str]] = None,
         height: Optional[int] = None,
         width: Optional[int] = None,
         temp: int = 1,
         num_inference_steps: Optional[Union[int, List[int]]] = 28,
         video_num_inference_steps: Optional[Union[int, List[int]]] = 28,
         guidance_scale: float = 7.0,
-        video_guidance_scale: float = 7.0,
         min_guidance_scale: float = 2.0,
-        use_linear_guidance: bool = False,
         alpha: float = 0.5,
         negative_prompt: Optional[Union[str, List[str]]]="cartoon style, worst quality, low quality, blurry, absolute black, absolute white, low res, extra limbs, extra digits, misplaced objects, mutated anatomy, monochrome, horror",
         num_images_per_prompt: Optional[int] = 1,
         generator: Optional[Union[torch.Generator, List[torch.Generator]]] = None,
         output_type: Optional[str] = "pil",
         save_memory: bool = True,
-        cpu_offloading: bool = False, # If true, reload device will be cuda.
         inference_multigpu: bool = False,
-        callback: Optional[Callable[[int, int, Dict], None]] = None,
     ):
-        if self.sequential_offload_enabled and not cpu_offloading:
-            print("Warning: overriding cpu_offloading set to false, as it's needed for sequential cpu offload")
-            cpu_offloading=True
-        device = self.device if not cpu_offloading else torch.device("cuda")
+        device = self.device
         dtype = self.dtype
-        if cpu_offloading:
-            # skip caring about the text encoder here as its about to be used anyways.
-            if not self.sequential_offload_enabled:
-                if str(self.dit.device) != "cpu":
-                    print("(dit) Warning: Do not preload pipeline components (i.e. to cuda) with cpu offloading enabled! Otherwise, a second transfer will occur needlessly taking up time.")
-                    self.dit.to("cpu")
-                    torch.cuda.empty_cache()
-            if str(self.vae.device) != "cpu":
-                print("(vae) Warning: Do not preload pipeline components (i.e. to cuda) with cpu offloading enabled! Otherwise, a second transfer will occur needlessly taking up time.")
-                self.vae.to("cpu")
-                torch.cuda.empty_cache()
 
-        if temp > 1 or self.frame_per_unit > 1:
-            raise NotImplementedError('Video Generation is not supported yet')
-        assert (temp - 1) % self.frame_per_unit == 0, "The frames should be divided by frame_per unit"
+        assert temp == 1, "Video not supported, temp should be 1"
+        assert self.frame_per_unit == 1, "Video not supported, frame_per_unit should be 1"
 
-        if isinstance(prompt, str):
-            batch_size = 1
-            prompt = prompt + ", hyper quality, Ultra HD, 8K"        # adding this prompt to improve aesthetics
-        else:
-            assert isinstance(prompt, list)
-            batch_size = len(prompt)
-            prompt = [_ + ", hyper quality, Ultra HD, 8K" for _ in prompt]
+        model = self.dit.module if isinstance(self.dit, torch.nn.parallel.DistributedDataParallel) else self.dit
+        stages_num = len(self.stages)
 
+        # Pass a list to use different stage lenghts
         if isinstance(num_inference_steps, int):
             num_inference_steps = [num_inference_steps] * len(self.stages)
+        batch_size = 1  if not isinstance(cls_id, List) else len(cls_id)
 
-        negative_prompt = negative_prompt or ""
-
-        # Get the text embeddings
-        if cpu_offloading and not self.sequential_offload_enabled:
-            self.text_encoder.to("cuda")
-        prompt_embeds, prompt_attention_mask, pooled_prompt_embeds = self.text_encoder(prompt, device)
-        negative_prompt_embeds, negative_prompt_attention_mask, negative_pooled_prompt_embeds = self.text_encoder(negative_prompt, device)
-        if cpu_offloading:
-            if not self.sequential_offload_enabled:
-                self.text_encoder.to("cpu")
-                self.dit.to("cuda")
-            torch.cuda.empty_cache()
-
-        if use_linear_guidance:
-            max_guidance_scale = guidance_scale
-            # guidance_scale_list = torch.linspace(max_guidance_scale, min_guidance_scale, temp).tolist()
-            guidance_scale_list = [max(max_guidance_scale - alpha * t_, min_guidance_scale) for t_ in range(temp)]
-            print(guidance_scale_list)
-
+        # Classifier-free guidance scale
         self._guidance_scale = guidance_scale
-        self._video_guidance_scale = video_guidance_scale
-
+        # Set dummy class for classifier-free guidance as last class + 1
         if self.do_classifier_free_guidance:
-            prompt_embeds = torch.cat([negative_prompt_embeds, prompt_embeds], dim=0)
-            pooled_prompt_embeds = torch.cat([negative_pooled_prompt_embeds, pooled_prompt_embeds], dim=0)
-            prompt_attention_mask = torch.cat([negative_prompt_attention_mask, prompt_attention_mask], dim=0)
-
-        if is_sequence_parallel_initialized():
-            # sync the prompt embedding across multiple GPUs
-            sp_group_rank = get_sequence_parallel_group_rank()
-            global_src_rank = sp_group_rank * get_sequence_parallel_world_size()
-            torch.distributed.broadcast(prompt_embeds, global_src_rank, group=get_sequence_parallel_group())
-            torch.distributed.broadcast(pooled_prompt_embeds, global_src_rank, group=get_sequence_parallel_group())
-            torch.distributed.broadcast(prompt_attention_mask, global_src_rank, group=get_sequence_parallel_group())
-
+            num_classes = model.y_embedder.num_classes
+            cls_id = torch.tensor([cls_id, torch.tensor(num_classes).to(device)]).to(device)
+        
         # Create the initial random noise
-        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "pyramid_flux" else  self.dit.config.in_channels
-        # Get the maximum resolution latents
+        num_channels_latents = model.in_channels
         latents_max_res = self.prepare_latents(
             batch_size * num_images_per_prompt,
             num_channels_latents,
             temp,
             height,
             width,
-            prompt_embeds.dtype,
-            device,
-            generator,
-        )
-
-        temp, height, width = latents_max_res.shape[-3], latents_max_res.shape[-2], latents_max_res.shape[-1]
-        if temp != 1:
-            raise NotImplementedError('Video generation is not supported yet')
-
-        latents_max_res = rearrange(latents_max_res, 'b c t h w -> (b t) c h w')
-        latents = self.generate_laplacian_pyramid(latents_max_res, num_stages=len(stages))# Ordered min to max resolution
-
-        latents = [rearrange(l, '(b t) c h w -> b c t h w', t=temp) for l in latents]
-
-        stages = self.stages
-
-        gc.collect()
-        torch.cuda.empty_cache()
-        
-        if use_linear_guidance:
-            self._guidance_scale = guidance_scale_list[0]
-
-        intermed_latents = self.generate_one_unit(
-            latents,
-            prompt_embeds,
-            prompt_attention_mask,
-            pooled_prompt_embeds,
-            num_inference_steps,
-            height,
-            width,
-            1,
-            device,
             dtype,
+            device,
             generator,
         )
+        # Generate the residual noise
+        latents_max_res = rearrange(latents_max_res, 'b c t h w -> (b t) c h w')# rearrange for down/up sample
+        latents = self.generate_laplacian_pyramid(latents_max_res, num_stages=len(self.stages))# Ordered min to max resolution
+        latents = [rearrange(l, '(b t) c h w -> b c t h w', t=temp) for l in latents]# rearrange back
+
+        intermed_latents = []# Latents for all timesteps
+        for i_s in range(stages_num):
+            self.scheduler.set_timesteps(num_inference_steps[i_s], i_s, device=device)
+            timesteps = self.scheduler.timesteps# From start of stage to start of next stage (e.g. 0.3 ... 0.6)
+            active_latents = latents[:i_s+1]# Take latents appropriate for the stage
+
+            for idx, t in enumerate(timesteps):
+                # expand the latents if we are doing classifier free guidance
+                latent_model_input = [torch.cat([l] * 2) for l in active_latents] if self.do_classifier_free_guidance else active_latents
+            
+                # broadcast to batch dimension in a way that's compatible with ONNX/Core ML
+                timestep = t.expand(latent_model_input.shape[0]).to(latent_model_input.dtype)
+
+                if is_sequence_parallel_initialized():
+                    # sync the input latent
+                    sp_group_rank = get_sequence_parallel_group_rank()
+                    global_src_rank = sp_group_rank * get_sequence_parallel_world_size()
+                    torch.distributed.broadcast(latent_model_input, global_src_rank, group=get_sequence_parallel_group())
+                
+                # List of noises
+                noise_preds = self.dit(
+                    i_s,
+                    [l.squeeze(2) for l in latent_model_input],
+                    timestep,
+                    cls_id
+                ).unsqueeze(2)
+
+                assert len(noise_preds) == len(latent_model_input)# 1 prediction for every active latent
+
+                # perform guidance
+                if self.do_classifier_free_guidance:
+                    for i in range(len(noise_preds)):
+                        noise_pred_uncond, noise_pred_text = noise_pred[i].chunk(2)
+                        noise_pred[i] = noise_pred_uncond + self.guidance_scale * (noise_pred_text - noise_pred_uncond)
+                
+                # compute the previous noisy sample x_t -> x_t-1
+                active_latents = self.scheduler.step(
+                    model_output=noise_preds,
+                    timestep=timestep,
+                    sample=active_latents,
+                    generator=generator,
+                ).prev_sample
+
+            # Update latents
+            latents[:i_s+1] = active_latents
+            intermed_latents.append(latents)
 
         generated_latents = intermed_latents[-1]
+        assert len(generated_latents) == stages_num # Final generated latent should contain all resolutions
 
-        # Convert residual setup back to single image
-        final_latent = generated_latents[0]# Lowest resolution residual
-        height = final_latent.shape[-2]
-        width = final_latent.shape[-1]
-        for i_s in range(1, stages):
+        current_generation = generated_latents[0]# Starting with the lowest resolution
+        height = current_generation.shape[-2]
+        width = current_generation.shape[-1]
+        for i_s in range(1, stages_num):# Iterate the residual latents
             height *= 2
             width *= 2
-            final_latent = F.interpolate(final_latent, size=(height, width), mode='bilinear') * 2# Upsample
-            final_latent += generated_latents[i_s] # Add residual
-        generated_latents = final_latent# This is the single full-resolution latent, compatible with the VAE decoder
-
-        if output_type == "latent":
-            image = generated_latents
-        else:
-            if cpu_offloading:
-                if not self.sequential_offload_enabled:
-                    self.dit.to("cpu")
-                self.vae.to("cuda")
-                torch.cuda.empty_cache()
-            image = self.decode_latent(generated_latents, save_memory=save_memory, inference_multigpu=inference_multigpu)
-            if cpu_offloading:
-                self.vae.to("cpu")
-                torch.cuda.empty_cache()
-                # not technically necessary, but returns the pipeline to its original state
-
+            current_generation = F.interpolate(final_latent, size=(height, width), mode='nearest') # Upsample to next resolution
+            current_generation += generated_latents[i_s] # Add next residual
+        
+        # Run VAE decoder
+        image = self.decode_latent(current_generation, save_memory=save_memory, inference_multigpu=inference_multigpu)
         return image
     
     # Generate pyramid of residuals, use for both noise and data
