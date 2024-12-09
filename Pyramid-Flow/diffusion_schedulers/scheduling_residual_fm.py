@@ -136,29 +136,20 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
             Setting the timesteps and sigmas for each stage 
         """
         self.num_inference_steps = num_inference_steps
-        training_steps = self.config.num_train_timesteps     
-        self.init_sigmas()
+        training_steps = self.config.num_train_timesteps
+        num_stages_total = len(self.start_timesteps)
 
         stage_timesteps = self.timesteps_per_stage[stage_index]
-        timestep_max = stage_timesteps[0].item()
-        timestep_min = stage_timesteps[-1].item()
+        # Beginning of the stage
+        time_start = self.start_timesteps[stage_index]
+        # Start of next stage or 1 for last stage
+        time_end = self.start_timesteps[stage_index + 1] if stage_index < num_stages_total - 1 else 1.0
 
         timesteps = np.linspace(
-            timestep_max, timestep_min, num_inference_steps,
+            time_start, time_end, num_inference_steps,
         )
         self.timesteps = torch.from_numpy(timesteps).to(device=device)
-
-        stage_sigmas = self.sigmas_per_stage[stage_index]
-        sigma_max = stage_sigmas[0].item()
-        sigma_min = stage_sigmas[-1].item()
-
-        ratios = np.linspace(
-            sigma_max, sigma_min, num_inference_steps
-        )
-        sigmas = torch.from_numpy(ratios).to(device=device)
-        self.sigmas = torch.cat([sigmas, torch.zeros(1, device=sigmas.device)])
-
-        self._step_index = None
+        self._step_index = None# Reset to indicate start of stage inference
 
     def index_for_timestep(self, timestep, schedule_timesteps=None):
         if schedule_timesteps is None:
@@ -181,16 +172,6 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
             self._step_index = self.index_for_timestep(timestep)
         else:
             self._step_index = self._begin_index
-    
-    def scale_start_point(self, start_point_unscaled, stage_num):
-        if stage_num == 0:
-            return start_point_unscaled
-        return start_point_unscaled * (1 - self.start_sigmas[stage_num])
-    
-    def unscale_end_point(self, end_point_scaled, stage_num):
-        if stage_num == 0:
-            return end_point_scaled
-        return end_point_scaled / (1 - self.start_sigmas[stage_num])
 
     def step(
         self,
@@ -242,10 +223,10 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         # Upcast to avoid precision issues when computing prev_sample
         sample = [s.to(torch.float32) for s in sample]
 
-        sigma = self.sigmas[self.step_index]
-        sigma_next = self.sigmas[self.step_index + 1]
+        t = self.timesteps[self.step_index]
+        t_next = self.timesteps[self.step_index + 1]
 
-        prev_sample = [sample[i] + (sigma_next - sigma) * model_output[i] for i in range(len(model_output))]
+        prev_sample = [sample[i] + (t_next - t) * model_output[i] for i in range(len(model_output))]
 
         # Cast sample back to model compatible dtype
         prev_sample = [p.to(model_output.dtype) for p in prev_sample]
