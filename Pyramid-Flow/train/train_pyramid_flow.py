@@ -161,7 +161,6 @@ def get_args():
                         help='Clip gradient norm (default: None, no clipping)')
     parser.add_argument('--weight_decay', type=float, default=1e-4,
                         help='weight decay (default: 1e-4)')
-
     parser.add_argument('--lr', type=float, default=5e-5, metavar='LR',
                         help='learning rate (default: 5e-5)')
     parser.add_argument('--warmup_lr', type=float, default=1e-6, metavar='LR',
@@ -610,8 +609,6 @@ def main(args):
             image_grid = make_grid(images, 2, 4)
             wandb_tracker = accelerator.get_tracker("wandb")
             wandb_tracker.log({"samples": wandb.Image(image_grid)}, step=epoch * num_training_steps_per_epoch)
-            
-        
         accelerator.wait_for_everyone()
         
         train_stats = train_one_epoch_with_fsdp(

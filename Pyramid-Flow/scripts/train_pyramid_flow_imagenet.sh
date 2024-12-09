@@ -44,7 +44,7 @@ torchrun --nproc_per_node $GPUS \
     --opt_beta1 0.9 \
     --opt_beta2 0.95 \
     --seed 42 \
-    --weight_decay 1e-4 \
+    --weight_decay 1e-4 \ 
     --clip_grad 1.0 \
     --lr 5e-5 \
     --warmup_steps 1000 \
@@ -54,3 +54,6 @@ torchrun --nproc_per_node $GPUS \
     --save_ckpt_freq 1 \
     --load_vae \
     --report_to wandb
+
+
+ # todo: consider set weight_decay == 0

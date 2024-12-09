@@ -148,7 +148,7 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         timesteps = np.linspace(
             time_start, time_end, num_inference_steps,
         )
-        self.timesteps = torch.from_numpy(timesteps).to(device=device)
+        self.timesteps = timesteps.to(device=device)
         self._step_index = None# Reset to indicate start of stage inference
 
     def index_for_timestep(self, timestep, schedule_timesteps=None):
@@ -229,7 +229,8 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
         prev_sample = [sample[i] + (t_next - t) * model_output[i] for i in range(len(model_output))]
 
         # Cast sample back to model compatible dtype
-        prev_sample = [p.to(model_output.dtype) for p in prev_sample]
+        dtype = model_output.dtype if type(model_output) != list else model_output[0].dtype
+        prev_sample = [p.to(dtype) for p in prev_sample]
 
         # upon completion increase step index by one
         self._step_index += 1

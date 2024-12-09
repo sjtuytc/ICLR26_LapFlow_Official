@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from accelerate import Accelerator, cpu_offload
 from diffusion_schedulers import PyramidCausalFlowMatchEulerDiscreteScheduler 
 from video_vae.modeling_causal_vae import CausalVideoVAE
+from diffusers.models import AutoencoderKL
 
 from trainer_misc import (
     all_to_all,
@@ -154,7 +155,10 @@ class MultiscaleCausalDiTForImageGeneration:
 
         # The base video vae decoder
         if load_vae:
-            self.vae = CausalVideoVAE.from_pretrained(os.path.join(model_path, 'causal_video_vae'), torch_dtype=torch_dtype, interpolate=False)
+            if model_name == "dit":
+                self.vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-ema")
+            else:  
+                self.vae = CausalVideoVAE.from_pretrained(os.path.join(model_path, 'causal_video_vae'), torch_dtype=torch_dtype, interpolate=False)
             # Freeze vae
             for parameter in self.vae.parameters():
                 parameter.requires_grad = False
@@ -169,6 +173,9 @@ class MultiscaleCausalDiTForImageGeneration:
         elif model_name == "pyramid_mmdit":
             self.vae_shift_factor = 0.1490
             self.vae_scale_factor = 1 / 1.8415
+        elif model_name == "dit":
+            self.vae_shift_factor = 0.0
+            self.vae_scale_factor = 0.18215
         else:
             raise NotImplementedError(f"Unsupported model name : {model_name}")
 
@@ -364,10 +371,14 @@ class MultiscaleCausalDiTForImageGeneration:
         return vae_latent_list
 
     @torch.no_grad()
-    def get_vae_latent(self, video, use_temporal_pyramid=False):
-        if self.load_vae:
+    def get_vae_latent(self, video, use_temporal_pyramid=False, use_dit_vae=False):
+        if use_dit_vae:
             assert video.shape[1] == 3, "The vae is loaded, the input should be raw pixels"
-            video = self.vae.encode(video).latent_dist.sample() # [b c t h w]
+            video = self.vae.encode(video.squeeze(2)).latent_dist.sample().unsqueeze(2) # [b c t h w]
+        else:
+            if self.load_vae:
+                assert video.shape[1] == 3, "The vae is loaded, the input should be raw pixels"
+                video = self.vae.encode(video).latent_dist.sample() # [b c t h w]
 
         if video.shape[2] == 1:
             # is image
@@ -446,27 +457,36 @@ class MultiscaleCausalDiTForImageGeneration:
             assert 'video' not in identifier
             video = video.unsqueeze(2)  # 'b c h w -> b c 1 h w'
 
-        # TODO: now have 3 stages, firstly get the vae latents
-        with torch.no_grad(), accelerator.autocast():
-            # 10% prob drop the text
-            batch_size = len(video)
-            rand_idx = torch.rand((batch_size,)) <= self.cfg_rate
-            prompt_embeds, prompt_attention_mask, pooled_prompt_embeds = self.get_text_embeddings(text, rand_idx, device)
-            noisy_latents_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid)
+        if self.model_name == "dit":
+            text = torch.tensor(text, device=device, dtype=torch.long)
+            with torch.no_grad(), accelerator.autocast():
+                noisy_latents_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid, use_dit_vae=True)
+            # preprocess shapes to accommodate the DiT model
+            noisy_latents_list = [noisy_latent[0].squeeze(2) for noisy_latent in noisy_latents_list]
+            model_preds_list = self.dit(noisy_latents_list, timesteps_list[0], text)
+            model_preds_list = [model_pred.unsqueeze(2) for model_pred in model_preds_list] # add back temporal
+        else:
+            # TODO: now have 3 stages, firstly get the vae latents
+            with torch.no_grad(), accelerator.autocast():
+                # 10% prob drop the text
+                batch_size = len(video)
+                rand_idx = torch.rand((batch_size,)) <= self.cfg_rate
+                prompt_embeds, prompt_attention_mask, pooled_prompt_embeds = self.get_text_embeddings(text, rand_idx, device)
+                noisy_latents_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid)
 
-        timesteps = torch.cat([timestep.unsqueeze(-1) for timestep in timesteps_list], dim=-1) # timesteps in global time
-        timesteps = timesteps.reshape(-1)
+                timesteps = torch.cat([timestep.unsqueeze(-1) for timestep in timesteps_list], dim=-1) # timesteps in global time
+                timesteps = timesteps.reshape(-1)
 
-        assert timesteps.shape[0] == prompt_embeds.shape[0]
+                assert timesteps.shape[0] == prompt_embeds.shape[0]
 
-        # DiT forward
-        model_preds_list = self.dit(
-            sample_S1BCTHW=noisy_latents_list,
-            timestep_ratio_B=timesteps,
-            encoder_hidden_states_BND=prompt_embeds,
-            encoder_attention_mask_BN=prompt_attention_mask,
-            pooled_projections_BD=pooled_prompt_embeds,
-        )
+                # DiT forward
+                model_preds_list = self.dit(
+                    sample_S1BCTHW=noisy_latents_list,
+                    timestep_ratio_B=timesteps,
+                    encoder_hidden_states_BND=prompt_embeds,
+                    encoder_attention_mask_BN=prompt_attention_mask,
+                    pooled_projections_BD=pooled_prompt_embeds,
+                )
 
         # calculate the loss
         return self.calculate_loss(model_preds_list, targets_list)
@@ -637,7 +657,7 @@ class MultiscaleCausalDiTForImageGeneration:
                 latent_model_input = [torch.cat([l] * 2) for l in active_latents] if self.do_classifier_free_guidance else active_latents
             
                 # broadcast to batch dimension in a way that's compatible with ONNX/Core ML
-                timestep = t.expand(latent_model_input.shape[0]).to(latent_model_input.dtype)
+                timestep = t.expand(latent_model_input[0].shape[0]).to(latent_model_input[0].dtype)
 
                 if is_sequence_parallel_initialized():
                     # sync the input latent
@@ -647,19 +667,18 @@ class MultiscaleCausalDiTForImageGeneration:
                 
                 # List of noises
                 noise_preds = self.dit(
-                    i_s,
                     [l.squeeze(2) for l in latent_model_input],
                     timestep,
                     cls_id
-                ).unsqueeze(2)
-
+                )
+                noise_preds = [np.unsqueeze(2) for np in noise_preds]# Add back the temporal dimension
                 assert len(noise_preds) == len(latent_model_input)# 1 prediction for every active latent
 
                 # perform guidance
                 if self.do_classifier_free_guidance:
                     for i in range(len(noise_preds)):
-                        noise_pred_uncond, noise_pred_text = noise_pred[i].chunk(2)
-                        noise_pred[i] = noise_pred_uncond + self.guidance_scale * (noise_pred_text - noise_pred_uncond)
+                        noise_pred_uncond, noise_pred_text = noise_preds[i].chunk(2)
+                        noise_preds[i] = noise_pred_uncond + self.guidance_scale * (noise_pred_text - noise_pred_uncond)
                 
                 # compute the previous noisy sample x_t -> x_t-1
                 active_latents = self.scheduler.step(
@@ -682,7 +701,7 @@ class MultiscaleCausalDiTForImageGeneration:
         for i_s in range(1, stages_num):# Iterate the residual latents
             height *= 2
             width *= 2
-            current_generation = F.interpolate(final_latent, size=(height, width), mode='nearest') # Upsample to next resolution
+            current_generation = F.interpolate(current_generation, size=(height, width)) # Upsample to next resolution
             current_generation += generated_latents[i_s] # Add next residual
         
         # Run VAE decoder

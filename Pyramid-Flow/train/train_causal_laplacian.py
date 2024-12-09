@@ -268,6 +268,7 @@ def main(args):
             add_normalize=not args.not_add_normalize,
             ratios=image_ratios, 
             sizes=image_sizes,  
+            use_cls_id=args.model_name == "dit",
         )
 
         train_dataloader = create_image_text_dataloaders(
@@ -405,6 +406,30 @@ def main(args):
     accelerator.wait_for_everyone()
 
     for epoch in range(first_epoch, args.epochs):
+        # add evaluation wandb for each epoch
+        if accelerator.is_main_process and args.report_to == "wandb":
+            sample_class_labels = torch.tensor([0, 4, 5, 59, 71, 24, 88, 28], device=device)
+            images = []
+            with torch.no_grad(), torch.amp.autocast('cuda', enabled=True, dtype=torch.bfloat16):
+                for cls_id in sample_class_labels:
+                    one_image = runner.generate_dit(
+                        cls_id = cls_id,
+                        num_inference_steps=[20, 20, 20],
+                        height=256,
+                        width=256,
+                        temp=1,
+                        guidance_scale=9.0,        
+                        output_type="pil",
+                        save_memory=False, 
+                        generator=torch.cuda.manual_seed(0),
+                    )
+                    images.append(one_image[0])
+            # make grid
+            image_grid = make_grid(images, 2, 4)
+            wandb_tracker = accelerator.get_tracker("wandb")
+            wandb_tracker.log({"samples": wandb.Image(image_grid)}, step=epoch * num_training_steps_per_epoch)
+        accelerator.wait_for_everyone()
+
         train_stats = train_one_epoch_with_fsdp(
             runner, 
             model_ema,
