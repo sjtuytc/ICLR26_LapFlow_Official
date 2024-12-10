@@ -649,7 +649,7 @@ class MultiscaleCausalDiTForImageGeneration:
         intermed_latents = []# Latents for all timesteps
         for i_s in range(stages_num):
             self.scheduler.set_timesteps(num_inference_steps[i_s], i_s, device=device)
-            timesteps = self.scheduler.timesteps# From start of stage to start of next stage (e.g. 0.3 ... 0.6)
+            timesteps = self.scheduler.timesteps[:-1]# From start of stage to start of next stage (e.g. 0.3 ... 0.6)
             active_latents = latents[:i_s+1]# Take latents appropriate for the stage
 
             for idx, t in enumerate(timesteps):
@@ -696,16 +696,19 @@ class MultiscaleCausalDiTForImageGeneration:
         assert len(generated_latents) == stages_num # Final generated latent should contain all resolutions
 
         current_generation = generated_latents[0]# Starting with the lowest resolution
-        height = current_generation.shape[-2]
         width = current_generation.shape[-1]
+        height = current_generation.shape[-2]
+        temp = current_generation.shape[-3]
         for i_s in range(1, stages_num):# Iterate the residual latents
             height *= 2
             width *= 2
+            current_generation = rearrange(current_generation, 'b c t h w -> (b t) c h w')# rearrange for down/up sample
             current_generation = F.interpolate(current_generation, size=(height, width)) # Upsample to next resolution
+            current_generation = rearrange(current_generation, '(b t) c h w -> b c t h w', t=temp)# rearrange back
             current_generation += generated_latents[i_s] # Add next residual
         
         # Run VAE decoder
-        image = self.decode_latent(current_generation, save_memory=save_memory, inference_multigpu=inference_multigpu)
+        image = self.decode_latent(current_generation, save_memory=save_memory, inference_multigpu=inference_multigpu, dit_vae_decoding=True)
         return image
     
     # Generate pyramid of residuals, use for both noise and data
@@ -727,7 +730,7 @@ class MultiscaleCausalDiTForImageGeneration:
             laplacian_data.append(downsampled_data[-2-i] - upsampled)# x_i - up(down(x_i))
         return laplacian_data # List of tensors, ordered min_res to max_res
 
-    def decode_latent(self, latents, save_memory=True, inference_multigpu=False):
+    def decode_latent(self, latents, save_memory=True, inference_multigpu=False, dit_vae_decoding=False):
         # only the main process needs vae decoding
         if inference_multigpu and get_rank() != 0:
             return None
@@ -737,8 +740,10 @@ class MultiscaleCausalDiTForImageGeneration:
         else:
             latents[:, :, :1] = (latents[:, :, :1] / self.vae_scale_factor) + self.vae_shift_factor
             latents[:, :, 1:] = (latents[:, :, 1:] / self.vae_video_scale_factor) + self.vae_video_shift_factor
-
-        if save_memory:
+        
+        if dit_vae_decoding:
+            image = self.vae.decode(latents.squeeze(2)).sample.unsqueeze(2)
+        elif save_memory:
             # reducing the tile size and temporal chunk window size
             image = self.vae.decode(latents, temporal_chunk=True, window_size=1, tile_sample_min_size=256).sample
         else:

@@ -136,17 +136,15 @@ class PyramidCausalFlowMatchEulerDiscreteScheduler(SchedulerMixin, ConfigMixin):
             Setting the timesteps and sigmas for each stage 
         """
         self.num_inference_steps = num_inference_steps
-        training_steps = self.config.num_train_timesteps
         num_stages_total = len(self.start_timesteps)
 
-        stage_timesteps = self.timesteps_per_stage[stage_index]
         # Beginning of the stage
         time_start = self.start_timesteps[stage_index]
         # Start of next stage or 1 for last stage
         time_end = self.start_timesteps[stage_index + 1] if stage_index < num_stages_total - 1 else 1.0
 
-        timesteps = np.linspace(
-            time_start, time_end, num_inference_steps,
+        timesteps = torch.linspace(
+            time_start, time_end, num_inference_steps + 1,# N inference steps means N+1 timesteps
         )
         self.timesteps = timesteps.to(device=device)
         self._step_index = None# Reset to indicate start of stage inference
