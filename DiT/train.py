@@ -32,7 +32,6 @@ from models import DiT_models
 from multi_scale_dit_model import MultiScaleDiT_models
 from diffusion import create_diffusion
 from diffusers.models import AutoencoderKL
-from cosmos_tokenizer.image_lib import ImageTokenizer
 from download import find_model
 
 
@@ -202,6 +201,7 @@ def main(args):
     diffusion = create_diffusion(timestep_respacing="", use_multi_scale=args.use_multi_scale,
                                  patch_nums=args.patch_nums)  # default: 1000 steps, linear noise schedule
     if args.use_cosmos:
+        from cosmos_tokenizer.image_lib import ImageTokenizer
         model_name = "Cosmos-Tokenizer-CI8x8"
         vae_encoder = ImageTokenizer(checkpoint_enc=f'pretrained_ckpts/{model_name}/encoder.jit').to(device)
         vae_decoder = ImageTokenizer(checkpoint_dec=f'pretrained_ckpts/{model_name}/decoder.jit').to(device)
@@ -213,7 +213,12 @@ def main(args):
     if args.single_card or rank == 0:
         # Choose parameters for logging image samples
         torch.manual_seed(5)
-        sample_class_labels = [0, 4, 5, 59, 71, 24, 88, 28]
+        if args.num_classes == 100:
+            sample_class_labels = [0, 4, 5, 59, 71, 24, 88, 28]
+        elif args.num_classes == 10:
+            sample_class_labels = [0, 1, 2, 3, 4, 5, 6, 7]
+        else:
+            raise RuntimeError("Unsupported number of classes.")
         sample_n = len(sample_class_labels)
         in_channel = 16 if args.use_cosmos else 4
         sample_z = torch.randn(sample_n, in_channel, latent_size, latent_size, device=device)
@@ -329,12 +334,12 @@ def main(args):
                     step_log.update(average_losses)
             
             # Log Image samples
-            if train_steps % args.sample_every == 1:
+            if wandb_run is not None and train_steps % args.sample_every == 1:
                 if not args.single_card:
                     if rank == 0:
+                        logger.info("Generating samples...")
                         # Sample images:
-                        samples = diffusion.p_sample_loop(
-                            ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
+                        samples = diffusion.p_sample_loop(ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
                         samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
                         if args.use_cosmos:
                             samples = vae_decoder.decode(samples.to(torch.bfloat16) / 0.18215)
@@ -345,12 +350,30 @@ def main(args):
                         grid = make_grid(samples, nrow=4, normalize=True, value_range=(-1, 1))
                         ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
                         step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
+                        logger.info("Samples generated.")
                     dist.barrier()
+                else:  # debug mode
+                    # Sample images:
+                    samples = diffusion.p_sample_loop(
+                        ema.forward_with_cfg, sample_z.shape, sample_z, clip_denoised=False, model_kwargs=sample_model_kwargs, progress=False, device=device)
+                    samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
+                    if args.use_cosmos:
+                        samples = vae_decoder.decode(samples.to(torch.bfloat16) / 0.18215)
+                    else:
+                        samples = vae.decode(samples / 0.18215).sample
+
+                    # Borrowed from torchvision.utils.save_image
+                    grid = make_grid(samples, nrow=4, normalize=True, value_range=(-1, 1))
+                    ndarr = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to("cpu", torch.uint8).numpy()
+                    step_log.update({'samples' : [wandb.Image(Image.fromarray(ndarr), caption="Generated Samples")]})
 
             # Log to wandb
             if wandb_run is not None and len(step_log) > 0:
-                if not args.single_card and rank == 0:
-                    wandb_run.log(step_log, step=train_steps)
+                if not args.single_card:
+                    if rank == 0:
+                        wandb_run.log(step_log, step=train_steps)
+                        logger.info("Samples logged into wandb.")
+                    dist.barrier()
                 step_log = dict()
 
             # Save DiT checkpoint:
