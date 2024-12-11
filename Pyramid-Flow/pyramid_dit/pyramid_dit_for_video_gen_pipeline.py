@@ -108,6 +108,10 @@ def build_pyramid_dit(
             num_classes=100, # 100 classes hard coded for now
             in_channels=4
         )
+        if len(model_path) > 0:
+            model_state_dict = torch.load(model_path, map_location='cpu')
+            dit.load_state_dict(model_state_dict)
+            print(f"Load the DiT model from {model_path}")
     else:
         raise NotImplementedError(f"Unsupported DiT architecture, please set the model_name to `pyramid_flux` or `pyramid_mmdit`")
     return dit
@@ -162,7 +166,10 @@ class PyramidDiTForVideoGeneration:
                 self.sample_id_to_stage_id.append(i_s)
         self.corrupt_ratio = corrupt_ratio
 
-        dit_path = os.path.join(model_path, model_variant)
+        if model_variant:
+            dit_path = os.path.join(model_path, model_variant)
+        else:
+            dit_path = model_path
 
         self.from_scratch = from_scratch
         # The dit
@@ -1437,14 +1444,27 @@ class PyramidDiTForVideoGeneration:
             latents[:, :, 1:] = (latents[:, :, 1:] / self.vae_video_scale_factor) + self.vae_video_shift_factor
 
         if dit_vae_decoding:
+            def norm_ip(img, low, high):
+                img.clamp_(min=low, max=high)
+                img.sub_(low).div_(max(high - low, 1e-5))
+
+            def norm_range(t, value_range):
+                if value_range is not None:
+                    norm_ip(t, value_range[0], value_range[1])
+                else:
+                    norm_ip(t, float(t.min()), float(t.max()))
             image = self.vae.decode(latents.squeeze(2)).sample.unsqueeze(2)
+            norm_range(image, [-1, 1])
+            image = rearrange(image, "B C T H W -> (B T) H W C")
+            result_image = image.mul(255).add_(0.5).clamp_(0, 255).byte()
         elif save_memory:
             # reducing the tile size and temporal chunk window size
             image = self.vae.decode(latents, temporal_chunk=True, window_size=1, tile_sample_min_size=256).sample
         else:
             image = self.vae.decode(latents, temporal_chunk=True, window_size=2, tile_sample_min_size=512).sample
 
-
+        if dit_vae_decoding:
+            return self.numpy_to_pil(result_image.cpu().numpy())
         image = image.mul(127.5).add(127.5).clamp(0, 255).byte()
         image = rearrange(image, "B C T H W -> (B T) H W C")
         image = image.cpu().numpy()
