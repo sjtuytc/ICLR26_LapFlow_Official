@@ -615,6 +615,7 @@ class MultiscaleCausalDiTForImageGeneration:
         assert self.frame_per_unit == 1, "Video not supported, frame_per_unit should be 1"
 
         model = self.dit.module if isinstance(self.dit, torch.nn.parallel.DistributedDataParallel) else self.dit
+        model.eval() # Run eval before inference
         stages_num = len(self.stages)
 
         # Pass a list to use different stage lenghts
@@ -709,6 +710,7 @@ class MultiscaleCausalDiTForImageGeneration:
         
         # Run VAE decoder
         image = self.decode_latent(current_generation, save_memory=save_memory, inference_multigpu=inference_multigpu, dit_vae_decoding=True)
+        model.train() # Return model to training spec
         return image
     
     # Generate pyramid of residuals, use for both noise and data

@@ -3,6 +3,7 @@ from .dataset_cls import (
     LengthGroupedVideoTextDataset,
     ImageDataset,
     VideoDataset,
+    ImagenetImageFolderDataset,
 )
 
 from .dataloaders import (
