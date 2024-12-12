@@ -18,10 +18,12 @@ from copy import deepcopy
 
 from dataset import (
     ImageTextDataset,
+    ImagenetImageFolderDataset,
     LengthGroupedVideoTextDataset,
     create_image_text_dataloaders,
     create_length_grouped_video_text_dataloader
 )
+from dataset.dataloaders import IterLoader
 
 from pyramid_dit import (
     PyramidDiTForVideoGeneration,
@@ -68,6 +70,9 @@ from torch.distributed.fsdp.fully_sharded_data_parallel import (
 from torch.distributed.fsdp.wrap import ModuleWrapPolicy, size_based_auto_wrap_policy
 from transformers.models.clip.modeling_clip import CLIPEncoderLayer
 from transformers.models.t5.modeling_t5 import T5Block
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from torchvision import transforms
 
 import accelerate
 from accelerate import Accelerator
@@ -79,6 +84,34 @@ from accelerate.state import AcceleratorState
 from diffusers.optimization import get_scheduler
 
 logger = get_logger(__name__)
+
+
+def make_grid(images, rows, cols):
+    w, h = images[0].size
+    grid = Image.new('RGB', size=(cols*w, rows*h))
+    for i, image in enumerate(images):
+        grid.paste(image, box=(i%cols*w, i//cols*h))
+    return grid
+
+def center_crop_arr(pil_image, image_size):
+    """
+    Center cropping implementation from ADM.
+    https://github.com/openai/guided-diffusion/blob/8fb3ad9197f16bbc40620447b2742e13458d2831/guided_diffusion/image_datasets.py#L126
+    """
+    while min(*pil_image.size) >= 2 * image_size:
+        pil_image = pil_image.resize(
+            tuple(x // 2 for x in pil_image.size), resample=Image.BOX
+        )
+
+    scale = image_size / min(*pil_image.size)
+    pil_image = pil_image.resize(
+        tuple(round(x * scale) for x in pil_image.size), resample=Image.BICUBIC
+    )
+
+    arr = np.array(pil_image)
+    crop_y = (arr.shape[0] - image_size) // 2
+    crop_x = (arr.shape[1] - image_size) // 2
+    return Image.fromarray(arr[crop_y: crop_y + image_size, crop_x: crop_x + image_size])
 
 
 def get_args():
@@ -94,7 +127,7 @@ def get_args():
     parser.add_argument('--ema_update', action='store_true')
     parser.add_argument('--ema_decay', default=0.9999, type=float, metavar='MODEL', help='ema decay rate')
     parser.add_argument('--load_ema_model', default='', type=str, help='The ema model checkpoint loading')
-    parser.add_argument('--model_name', default='pyramid_flux', type=str, help="The Model Architecture Name", choices=["pyramid_flux", "pyramid_mmdit"])
+    parser.add_argument('--model_name', default='pyramid_flux', type=str, help="The Model Architecture Name", choices=["pyramid_flux", "pyramid_mmdit", "dit"])
     parser.add_argument('--model_path', default='', type=str, help='The pre-trained dit weight path')
     parser.add_argument('--model_variant', default='diffusion_transformer_384p', type=str, help='The dit model variant', choices=['diffusion_transformer_768p', 'diffusion_transformer_384p', 'diffusion_transformer_image'])
     parser.add_argument('--model_dtype', default='bf16', type=str, help="The Model Dtype: bf16 or fp16", choices=['bf16', 'fp16'])
@@ -111,6 +144,7 @@ def get_args():
     parser.add_argument('--sync_video_input', action='store_true', help="whether to sync the video input")
     parser.add_argument('--load_text_encoder', action='store_true', help="whether to load the text encoder during training")
     parser.add_argument('--load_vae', action='store_true', help="whether to load the video vae during training")
+    parser.add_argument('--from_scratch', action='store_true', help="train from scratch")
 
     # Sequence Parallel config
     parser.add_argument('--use_sequence_parallel', action='store_true')
@@ -125,6 +159,8 @@ def get_args():
 
     # Dataset Cconfig
     parser.add_argument('--anno_file', default='', type=str, help="The annotation jsonl file")
+    parser.add_argument('--dataset_type', default='imagetext', type=str, help='Choose image or imagetext dataset', choices=['imagetext', 'image'])
+    parser.add_argument('--image_dataset_root', default='', type=str, help='Root dir for image dataset in the format of ImageFolder')
     parser.add_argument('--resolution', default='384p', type=str, help="The input resolution", choices=['384p', '768p', '192p'])
 
     # Training set config
@@ -152,7 +188,6 @@ def get_args():
                         help='Clip gradient norm (default: None, no clipping)')
     parser.add_argument('--weight_decay', type=float, default=1e-4,
                         help='weight decay (default: 1e-4)')
-
     parser.add_argument('--lr', type=float, default=5e-5, metavar='LR',
                         help='learning rate (default: 5e-5)')
     parser.add_argument('--warmup_lr', type=float, default=1e-6, metavar='LR',
@@ -174,6 +209,7 @@ def get_args():
     # Dataset parameters
     parser.add_argument('--output_dir', type=str, default='',
                         help='path where to save, empty for no saving')
+    parser.add_argument('--experiment_name', type=str, default='', help='experiment name to wandb log')
     parser.add_argument('--logging_dir', type=str, default='log', help='path where to tensorboard log')
     parser.add_argument(
         "--report_to",
@@ -243,6 +279,7 @@ def build_model_runner(args):
         corrupt_ratio=args.corrupt_ratio,
         interp_condition_pos=args.interp_condition_pos,
         video_sync_group=args.video_sync_group,
+        from_scratch=args.from_scratch,
     )
     
     if args.dit_pretrained_weight:
@@ -297,7 +334,6 @@ def build_fsdp_plugin(args):
 
 def main(args):
     logging_dir = Path(args.output_dir, args.logging_dir)
-
     accelerator_project_config = ProjectConfiguration(project_dir=args.output_dir, logging_dir=logging_dir)
 
     # Initialize the Environment variables throught MPI run
@@ -392,25 +428,55 @@ def main(args):
         else:
             raise NotImplementedError(f"resolution {args.resolution} is not implemented")
         
-        # to be replaced with imagenet dataset
-        image_text_dataset = ImageTextDataset(
-            anno_file, 
-            add_normalize=not args.not_add_normalize,
-            ratios=image_ratios, 
-            sizes=image_sizes,  
-        )
+        if args.dataset_type == 'imagetext':
+            # to be replaced with imagenet dataset
+            image_text_dataset = ImageTextDataset(
+                anno_file, 
+                add_normalize=not args.not_add_normalize,
+                ratios=image_ratios, 
+                sizes=image_sizes,  
+                use_cls_id=args.model_name == "dit",
+            )
 
-        train_dataloader = create_image_text_dataloaders(
-            image_text_dataset,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            multi_aspect_ratio=True,
-            epoch=args.seed,
-            sizes=image_sizes,
-            use_distributed=True,
-            world_size=accelerator.num_processes,
-            rank=global_rank,
-        )
+            train_dataloader = create_image_text_dataloaders(
+                image_text_dataset,
+                batch_size=args.batch_size,
+                num_workers=args.num_workers,
+                multi_aspect_ratio=True,
+                epoch=args.seed,
+                sizes=image_sizes,
+                use_distributed=True,
+                world_size=accelerator.num_processes,
+                rank=global_rank,
+            )
+        elif args.dataset_type == 'image':
+            assert len(image_sizes) == 1, "Multiple image sizes not implemented for Imagenet Image dataset"
+
+            transform = transforms.Compose([
+                transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, image_sizes[0][0])),
+                transforms.RandomHorizontalFlip(),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True)
+            ])
+            dataset = ImagenetImageFolderDataset(root=args.image_dataset_root, transform=transform)
+            sampler = DistributedSampler(
+                dataset,
+                num_replicas=1,
+                rank=0,
+                shuffle=True,
+                seed=args.seed
+            )
+            loader = DataLoader(
+                dataset,
+                batch_size=args.batch_size,
+                shuffle=False,
+                sampler=sampler,
+                num_workers=args.num_workers,
+                pin_memory=True,
+                drop_last=True
+            )
+
+            train_dataloader = IterLoader(loader, use_distributed=False, epoch=args.seed)
 
     else:
         assert args.task == 't2v'
@@ -492,7 +558,7 @@ def main(args):
 
     # Create the Optimizer
     optimizer = create_optimizer(args, runner.dit)
-    logger.info(f"optimizer: {optimizer}")
+    # logger.info(f"optimizer: {optimizer}")
 
     # Create the LR scheduler
     num_training_steps_per_epoch = args.iters_per_epoch
@@ -548,7 +614,13 @@ def main(args):
         model_ema.to(device).to(dtype=weight_dtype)
 
     if accelerator.is_main_process:
-        accelerator.init_trackers(os.path.basename(args.output_dir), config=vars(args))
+        if args.report_to == "wandb":
+            date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
+            experiment_name = date_string + "_" + args.experiment_name
+            init_kwargs = {"wandb": {"name": experiment_name}}
+            accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
+        else:
+            accelerator.init_trackers(os.path.basename(args.output_dir), config=vars(args))
 
     # Report the training info
     total_batch_size = args.batch_size * accelerator.num_processes * args.gradient_accumulation_steps
@@ -569,6 +641,32 @@ def main(args):
     accelerator.wait_for_everyone()
 
     for epoch in range(first_epoch, args.epochs):
+        
+        # add evaluation visualization 
+        # for each epoch
+        if accelerator.is_main_process and args.report_to == "wandb":
+            sample_class_labels = torch.tensor([0, 4, 5, 59, 71, 24, 88, 28], device=device)
+            images = []
+            with torch.no_grad(), torch.amp.autocast('cuda', enabled=True, dtype=torch.bfloat16):
+                for cls_id in sample_class_labels:
+                    one_image = runner.generate_dit(
+                        cls_id = cls_id,
+                        num_inference_steps=[20, 20, 20],
+                        height=256,
+                        width=256,
+                        temp=1,
+                        guidance_scale=9.0,        
+                        output_type="pil",
+                        save_memory=False, 
+                        generator=torch.cuda.manual_seed(0),
+                    )
+                    images.append(one_image[0])
+            # make grid
+            image_grid = make_grid(images, 2, 4)
+            wandb_tracker = accelerator.get_tracker("wandb")
+            wandb_tracker.log({"samples": wandb.Image(image_grid)}, step=epoch * num_training_steps_per_epoch)
+        accelerator.wait_for_everyone()
+        
         train_stats = train_one_epoch_with_fsdp(
             runner, 
             model_ema,

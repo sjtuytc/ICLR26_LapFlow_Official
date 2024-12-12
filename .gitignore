@@ -42,3 +42,6 @@ Pyramid-Flow/pretrained_models/*
 Pyramid-Flow/results/*
 Pyramid-Flow/wandb/*
 Pyramid-Flow/wandb
+
+LFM/
+LFM

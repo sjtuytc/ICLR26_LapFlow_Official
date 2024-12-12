@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from accelerate import Accelerator, cpu_offload
 from diffusion_schedulers import PyramidFlowMatchEulerDiscreteScheduler
 from video_vae.modeling_causal_vae import CausalVideoVAE
+from diffusers.models import AutoencoderKL
 
 from trainer_misc import (
     all_to_all,
@@ -41,6 +42,7 @@ from .flux_modules import (
     FluxTextEncoderWithMask,
 )
 
+from .dit_modules import DiT_B_4
 
 def compute_density_for_timestep_sampling(
     weighting_scheme: str, batch_size: int, logit_mean: float = None, logit_std: float = None, mode_scale: float = None
@@ -67,7 +69,8 @@ def build_pyramid_dit(
     use_gradient_checkpointing: bool = False,
     use_temporal_causal: bool = True,
     gradient_checkpointing_ratio: float = 0.6,
-):
+    from_scratch: bool = False,
+):  
     model_dtype = torch.float32 if use_mixed_training else torch_dtype
     if model_name == "pyramid_flux":
         dit = PyramidFluxTransformer.from_pretrained(
@@ -77,6 +80,20 @@ def build_pyramid_dit(
             use_flash_attn=use_flash_attn, use_temporal_causal=use_temporal_causal,
             interp_condition_pos=interp_condition_pos, axes_dims_rope=[16, 24, 24],
         )
+        if from_scratch:
+            refer_dit = dit
+            dit = PyramidFluxTransformer(patch_size=refer_dit.patch_size, in_channels=refer_dit.out_channels, 
+                        num_layers=refer_dit.num_layers // 2, num_single_layers=refer_dit.num_single_layers // 2, 
+                        attention_head_dim=refer_dit.config.attention_head_dim, 
+                        num_attention_heads=refer_dit.config.num_attention_heads // 2,
+                        joint_attention_dim=refer_dit.config.joint_attention_dim, 
+                        pooled_projection_dim=refer_dit.config.pooled_projection_dim, 
+                        axes_dims_rope=refer_dit.config.axes_dims_rope, 
+                        use_flash_attn=refer_dit.use_flash_attn, 
+                        use_temporal_causal=refer_dit.use_temporal_causal, 
+                        interp_condition_pos=refer_dit.interp_condition_pos, 
+                        use_gradient_checkpointing= refer_dit.gradient_checkpointing, 
+                        gradient_checkpointing_ratio= refer_dit.gradient_checkpointing_ratio)
     elif model_name == "pyramid_mmdit":
         dit = PyramidDiffusionMMDiT.from_pretrained(
             model_path, torch_dtype=model_dtype, use_gradient_checkpointing=use_gradient_checkpointing, 
@@ -85,9 +102,18 @@ def build_pyramid_dit(
             add_temp_pos_embed=True, temp_pos_embed_type='rope', 
             use_temporal_causal=use_temporal_causal, interp_condition_pos=interp_condition_pos,
         )
+    elif model_name == "dit":
+        dit = DiT_B_4(
+            input_size=[8, 16, 32],  # hard coded for now
+            num_classes=100, # 100 classes hard coded for now
+            in_channels=4
+        )
+        if len(model_path) > 0:
+            model_state_dict = torch.load(model_path, map_location='cpu')
+            dit.load_state_dict(model_state_dict)
+            print(f"Load the DiT model from {model_path}")
     else:
         raise NotImplementedError(f"Unsupported DiT architecture, please set the model_name to `pyramid_flux` or `pyramid_mmdit`")
-
     return dit
 
 
@@ -120,7 +146,8 @@ class PyramidDiTForVideoGeneration:
         return_log=True, model_variant="diffusion_transformer_768p", timestep_shift=1.0, stage_range=[0, 1/3, 2/3, 1],
         sample_ratios=[1, 1, 1], scheduler_gamma=1/3, use_mixed_training=False, use_flash_attn=False, 
         load_text_encoder=True, load_vae=True, max_temporal_length=31, frame_per_unit=1, use_temporal_causal=True, 
-        corrupt_ratio=1/3, interp_condition_pos=True, stages=[1, 2, 4], video_sync_group=8, gradient_checkpointing_ratio=0.6, **kwargs,
+        corrupt_ratio=1/3, interp_condition_pos=True, stages=[1, 2, 4], video_sync_group=8, 
+        gradient_checkpointing_ratio=0.6, from_scratch=False, **kwargs,
     ):
         super().__init__()
 
@@ -133,16 +160,26 @@ class PyramidDiTForVideoGeneration:
 
         self.stages = stages
         self.sample_ratios = sample_ratios
+        self.sample_id_to_stage_id = []
+        for i_s, column_num in enumerate(sample_ratios):
+            for _ in range(column_num):
+                self.sample_id_to_stage_id.append(i_s)
         self.corrupt_ratio = corrupt_ratio
 
-        dit_path = os.path.join(model_path, model_variant)
+        if model_variant:
+            dit_path = os.path.join(model_path, model_variant)
+        else:
+            dit_path = model_path
 
+        self.from_scratch = from_scratch
         # The dit
+        self.model_name = model_name
         self.dit = build_pyramid_dit(
             model_name, dit_path, torch_dtype, 
             use_flash_attn=use_flash_attn, use_mixed_training=use_mixed_training,
             interp_condition_pos=interp_condition_pos, use_gradient_checkpointing=use_gradient_checkpointing,
             use_temporal_causal=use_temporal_causal, gradient_checkpointing_ratio=gradient_checkpointing_ratio,
+            from_scratch = from_scratch,
         )
 
         # The text encoder
@@ -153,7 +190,10 @@ class PyramidDiTForVideoGeneration:
 
         # The base video vae decoder
         if load_vae:
-            self.vae = CausalVideoVAE.from_pretrained(os.path.join(model_path, 'causal_video_vae'), torch_dtype=torch_dtype, interpolate=False)
+            if model_name == "dit":
+                self.vae = AutoencoderKL.from_pretrained(f"stabilityai/sd-vae-ft-ema")
+            else:  
+                self.vae = CausalVideoVAE.from_pretrained(os.path.join(model_path, 'causal_video_vae'), torch_dtype=torch_dtype, interpolate=False)
             # Freeze vae
             for parameter in self.vae.parameters():
                 parameter.requires_grad = False
@@ -168,6 +208,9 @@ class PyramidDiTForVideoGeneration:
         elif model_name == "pyramid_mmdit":
             self.vae_shift_factor = 0.1490
             self.vae_scale_factor = 1 / 1.8415
+        elif model_name == "dit":
+            self.vae_shift_factor = 0.0
+            self.vae_scale_factor = 0.18215
         else:
             raise NotImplementedError(f"Unsupported model name : {model_name}")
 
@@ -569,10 +612,14 @@ class PyramidDiTForVideoGeneration:
         return vae_latent_list
 
     @torch.no_grad()
-    def get_vae_latent(self, video, use_temporal_pyramid=True):
-        if self.load_vae:
+    def get_vae_latent(self, video, use_temporal_pyramid=True, use_dit_vae=False):
+        if use_dit_vae:
             assert video.shape[1] == 3, "The vae is loaded, the input should be raw pixels"
-            video = self.vae.encode(video).latent_dist.sample() # [b c t h w]
+            video = self.vae.encode(video.squeeze(2)).latent_dist.sample().unsqueeze(2) # [b c t h w]
+        else:
+            if self.load_vae:
+                assert video.shape[1] == 3, "The vae is loaded, the input should be raw pixels"
+                video = self.vae.encode(video).latent_dist.sample() # [b c t h w]
 
         if video.shape[2] == 1:
             # is image
@@ -647,27 +694,42 @@ class PyramidDiTForVideoGeneration:
             video = video.unsqueeze(2)  # 'b c h w -> b c 1 h w'
             is_image = True
 
-        # TODO: now have 3 stages, firstly get the vae latents
-        with torch.no_grad(), accelerator.autocast():
-            # 10% prob drop the text
-            batch_size = len(video)
-            rand_idx = torch.rand((batch_size,)) <= self.cfg_rate
-            prompt_embeds, prompt_attention_mask, pooled_prompt_embeds = self.get_text_embeddings(text, rand_idx, device)
-            noisy_latents_list, ratios_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid)
+        if self.model_name == "dit":
+            text = torch.tensor(text, device=device, dtype=torch.long)
+            with torch.no_grad(), accelerator.autocast():
+                noisy_latents_list, ratios_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid, use_dit_vae=True)
 
-        timesteps = torch.cat([timestep.unsqueeze(-1) for timestep in timesteps_list], dim=-1)
-        timesteps = timesteps.reshape(-1)
+            start_text_index = 0
+            model_preds_list = []
+            for sample_id, noisy_latents in enumerate(noisy_latents_list):
+                cur_bs = noisy_latents[0].shape[0]
+                cur_text = text[start_text_index: start_text_index + cur_bs]
+                start_text_index += cur_bs
+                stage_id = self.sample_id_to_stage_id[sample_id]
+                cur_model_pred = self.dit(stage_id, noisy_latents[0].squeeze(2), timesteps_list[stage_id], cur_text).unsqueeze(2)
+                model_preds_list.append(cur_model_pred)
+        else:
+            # TODO: now have 3 stages, firstly get the vae latents
+            with torch.no_grad(), accelerator.autocast():
+                # 10% prob drop the text
+                batch_size = len(video)
+                rand_idx = torch.rand((batch_size,)) <= self.cfg_rate
+                prompt_embeds, prompt_attention_mask, pooled_prompt_embeds = self.get_text_embeddings(text, rand_idx, device)
+                noisy_latents_list, ratios_list, timesteps_list, targets_list = self.get_vae_latent(video, use_temporal_pyramid=use_temporal_pyramid, use_dit_vae=False)
 
-        assert timesteps.shape[0] == prompt_embeds.shape[0]
+            timesteps = torch.cat([timestep.unsqueeze(-1) for timestep in timesteps_list], dim=-1)
+            timesteps = timesteps.reshape(-1)
 
-        # DiT forward
-        model_preds_list = self.dit(
-            sample=noisy_latents_list,
-            timestep_ratio=timesteps,
-            encoder_hidden_states=prompt_embeds,
-            encoder_attention_mask=prompt_attention_mask,
-            pooled_projections=pooled_prompt_embeds,
-        )
+            assert timesteps.shape[0] == prompt_embeds.shape[0]
+
+            # DiT forward
+            model_preds_list = self.dit(
+                sample=noisy_latents_list,
+                timestep_ratio=timesteps,
+                encoder_hidden_states=prompt_embeds,
+                encoder_attention_mask=prompt_attention_mask,
+                pooled_projections=pooled_prompt_embeds,
+            )
 
         # calculate the loss
         return self.calculate_loss(model_preds_list, targets_list)
@@ -1046,6 +1108,7 @@ class PyramidDiTForVideoGeneration:
         cpu_offloading: bool = False, # If true, reload device will be cuda.
         inference_multigpu: bool = False,
         callback: Optional[Callable[[int, int, Dict], None]] = None,
+        model_name: Optional[str] = "dit",
     ):
         if self.sequential_offload_enabled and not cpu_offloading:
             print("Warning: overriding cpu_offloading set to false, as it's needed for sequential cpu offload")
@@ -1117,7 +1180,9 @@ class PyramidDiTForVideoGeneration:
             torch.distributed.broadcast(prompt_attention_mask, global_src_rank, group=get_sequence_parallel_group())
 
         # Create the initial random noise
-        num_channels_latents = (self.dit.config.in_channels // 4) if self.model_name == "pyramid_flux" else  self.dit.config.in_channels
+        model = self.dit.module if isinstance(self.dit, torch.nn.parallel.DistributedDataParallel) else self.dit
+        num_channels_latents = (model.config.in_channels // 4) if self.model_name == "pyramid_flux" else  model.config.in_channels
+            
         latents = self.prepare_latents(
             batch_size * num_images_per_prompt,
             num_channels_latents,
@@ -1240,7 +1305,134 @@ class PyramidDiTForVideoGeneration:
 
         return image
 
-    def decode_latent(self, latents, save_memory=True, inference_multigpu=False):
+    @torch.no_grad()
+    def generate_dit(
+        self,
+        cls_id: Union[str, List[str]] = None,
+        height: Optional[int] = None,
+        width: Optional[int] = None,
+        temp: int = 1,
+        num_inference_steps: Optional[Union[int, List[int]]] = 28,
+        video_num_inference_steps: Optional[Union[int, List[int]]] = 28,
+        guidance_scale: float = 7.0,
+        min_guidance_scale: float = 2.0,
+        alpha: float = 0.5,
+        negative_prompt: Optional[Union[str, List[str]]]="cartoon style, worst quality, low quality, blurry, absolute black, absolute white, low res, extra limbs, extra digits, misplaced objects, mutated anatomy, monochrome, horror",
+        num_images_per_prompt: Optional[int] = 1,
+        generator: Optional[Union[torch.Generator, List[torch.Generator]]] = None,
+        output_type: Optional[str] = "pil",
+        save_memory: bool = True,
+        inference_multigpu: bool = False,
+    ):
+        device = self.device
+        dtype = self.dtype
+        assert (temp - 1) % self.frame_per_unit == 0, "The frames should be divided by frame_per unit"
+        model = self.dit.module if isinstance(self.dit, torch.nn.parallel.DistributedDataParallel) else self.dit
+   
+        if isinstance(num_inference_steps, int):
+            num_inference_steps = [num_inference_steps] * len(self.stages)
+        batch_size = 1  if not isinstance(cls_id, List) else len(cls_id)
+        if isinstance(video_num_inference_steps, int):
+            video_num_inference_steps = [video_num_inference_steps] * len(self.stages)
+
+        self._guidance_scale = guidance_scale
+
+        if self.do_classifier_free_guidance:
+            num_classes = model.y_embedder.num_classes
+            cls_id = torch.tensor([cls_id, torch.tensor(num_classes).to(device)]).to(device)
+
+        # Create the initial random noise
+        num_channels_latents = model.in_channels
+        latents = self.prepare_latents(
+            batch_size * num_images_per_prompt,
+            num_channels_latents,
+            temp,
+            height,
+            width,
+            dtype,
+            device,
+            generator,
+        )
+
+        temp, height, width = latents.shape[-3], latents.shape[-2], latents.shape[-1]
+
+        latents = rearrange(latents, 'b c t h w -> (b t) c h w')
+        # by default, we needs to start from the block noise
+        for _ in range(len(self.stages)-1):
+            height //= 2;width //= 2
+            latents = F.interpolate(latents, size=(height, width), mode='bilinear') * 2
+        
+        latents = rearrange(latents, '(b t) c h w -> b c t h w', t=temp)
+
+        num_units = 1
+        stages = self.stages
+        generated_latents_list = []    # The generated results
+        past_condition_latents = [[] for _ in range(len(stages))]
+        intermed_latents = []
+        for i_s in range(len(stages)):
+            self.scheduler.set_timesteps(num_inference_steps[i_s], i_s, device=device)
+            timesteps = self.scheduler.timesteps
+
+            if i_s > 0:
+                height *= 2; width *= 2
+                latents = rearrange(latents, 'b c t h w -> (b t) c h w')
+                latents = F.interpolate(latents, size=(height, width), mode='nearest')
+                latents = rearrange(latents, '(b t) c h w -> b c t h w', t=temp)
+                # Fix the stage
+                ori_sigma = 1 - self.scheduler.ori_start_sigmas[i_s]   # the original coeff of signal
+                gamma = self.scheduler.config.gamma
+                alpha = 1 / (math.sqrt(1 + (1 / gamma)) * (1 - ori_sigma) + ori_sigma)
+                beta = alpha * (1 - ori_sigma) / math.sqrt(gamma)
+
+                bs, ch, temp, height, width = latents.shape
+                noise = self.sample_block_noise(bs, ch, temp, height, width)
+                noise = noise.to(device=device, dtype=dtype)
+                latents = alpha * latents + beta * noise    # To fix the block artifact
+
+            for idx, t in enumerate(timesteps):
+                # expand the latents if we are doing classifier free guidance
+                latent_model_input = torch.cat([latents] * 2) if self.do_classifier_free_guidance else latents
+            
+                # broadcast to batch dimension in a way that's compatible with ONNX/Core ML
+                timestep = t.expand(latent_model_input.shape[0]).to(latent_model_input.dtype)
+
+                if is_sequence_parallel_initialized():
+                    # sync the input latent
+                    sp_group_rank = get_sequence_parallel_group_rank()
+                    global_src_rank = sp_group_rank * get_sequence_parallel_world_size()
+                    torch.distributed.broadcast(latent_model_input, global_src_rank, group=get_sequence_parallel_group())
+                
+                noise_pred = self.dit(
+                    i_s,
+                    latent_model_input.squeeze(2),
+                    timestep,
+                    cls_id
+                ).unsqueeze(2)
+
+                # perform guidance
+                if self.do_classifier_free_guidance:
+                    noise_pred_uncond, noise_pred_text = noise_pred.chunk(2)
+                    noise_pred = noise_pred_uncond + self.guidance_scale * (noise_pred_text - noise_pred_uncond)
+                
+                # compute the previous noisy sample x_t -> x_t-1
+                latents = self.scheduler.step(
+                    model_output=noise_pred,
+                    timestep=timestep,
+                    sample=latents,
+                    generator=generator,
+                ).prev_sample
+
+            intermed_latents.append(latents)
+
+        generated_latents_list.append(intermed_latents[-1])
+
+        generated_latents = torch.cat(generated_latents_list, dim=2)
+
+        image = self.decode_latent(generated_latents, save_memory=save_memory, inference_multigpu=inference_multigpu, dit_vae_decoding=True)
+        return image
+
+
+    def decode_latent(self, latents, save_memory=True, inference_multigpu=False, dit_vae_decoding=False):
         # only the main process needs vae decoding
         if inference_multigpu and get_rank() != 0:
             return None
@@ -1251,12 +1443,28 @@ class PyramidDiTForVideoGeneration:
             latents[:, :, :1] = (latents[:, :, :1] / self.vae_scale_factor) + self.vae_shift_factor
             latents[:, :, 1:] = (latents[:, :, 1:] / self.vae_video_scale_factor) + self.vae_video_shift_factor
 
-        if save_memory:
+        if dit_vae_decoding:
+            def norm_ip(img, low, high):
+                img.clamp_(min=low, max=high)
+                img.sub_(low).div_(max(high - low, 1e-5))
+
+            def norm_range(t, value_range):
+                if value_range is not None:
+                    norm_ip(t, value_range[0], value_range[1])
+                else:
+                    norm_ip(t, float(t.min()), float(t.max()))
+            image = self.vae.decode(latents.squeeze(2)).sample.unsqueeze(2)
+            norm_range(image, [-1, 1])
+            image = rearrange(image, "B C T H W -> (B T) H W C")
+            result_image = image.mul(255).add_(0.5).clamp_(0, 255).byte()
+        elif save_memory:
             # reducing the tile size and temporal chunk window size
             image = self.vae.decode(latents, temporal_chunk=True, window_size=1, tile_sample_min_size=256).sample
         else:
             image = self.vae.decode(latents, temporal_chunk=True, window_size=2, tile_sample_min_size=512).sample
 
+        if dit_vae_decoding:
+            return self.numpy_to_pil(result_image.cpu().numpy())
         image = image.mul(127.5).add(127.5).clamp(0, 255).byte()
         image = rearrange(image, "B C T H W -> (B T) H W C")
         image = image.cpu().numpy()

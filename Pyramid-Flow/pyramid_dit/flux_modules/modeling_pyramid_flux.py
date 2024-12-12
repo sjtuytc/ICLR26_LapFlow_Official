@@ -131,7 +131,7 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
         )
 
         self.norm_out = AdaLayerNormContinuous(self.inner_dim, self.inner_dim, elementwise_affine=False, eps=1e-6)
-        self.proj_out = nn.Linear(self.inner_dim, patch_size * patch_size * self.out_channels, bias=True)
+        self.proj_out = nn.Linear(self.inner_dim, self.out_channels, bias=True)
 
         self.gradient_checkpointing = use_gradient_checkpointing
         self.gradient_checkpointing_ratio = gradient_checkpointing_ratio
@@ -144,7 +144,7 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
         if self.use_flash_attn:
             print("Using Flash attention")
 
-        self.patch_size = 2   # hard-code for now
+        self.patch_size = 2 # hard-code for now
 
         # init weights
         self.initialize_weights()
@@ -167,7 +167,20 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
 
         # Zero-out adaLN modulation layers in DiT blocks:
         for block in self.transformer_blocks:
-            nn.init.constant_(block.norm1.linear.weight, 0)
+            # if from_scratch:
+        #     refer_dit = dit
+        #     dit = PyramidFluxTransformer(patch_size=refer_dit.patch_size, in_channels=refer_dit.out_channels, 
+        #                 num_layers=refer_dit.num_layers, num_single_layers=refer_dit.num_single_layers, 
+        #                 attention_head_dim=refer_dit.config.attention_head_dim, 
+        #                 num_attention_heads=refer_dit.config.num_attention_heads,
+        #                 joint_attention_dim=refer_dit.config.joint_attention_dim, 
+        #                 pooled_projection_dim=refer_dit.config.pooled_projection_dim, 
+        #                 axes_dims_rope=refer_dit.config.axes_dims_rope, 
+        #                 use_flash_attn=refer_dit.use_flash_attn, 
+        #                 use_temporal_causal=refer_dit.use_temporal_causal, 
+        #                 interp_condition_pos=refer_dit.interp_condition_pos, 
+        #                 use_gradient_checkpointing= refer_dit.gradient_checkpointing, 
+        #                 gradient_checkpointing_ratio= refer_dit.gradient_checkpointing_ratio)        nn.init.constant_(block.norm1.linear.weight, 0)
             nn.init.constant_(block.norm1.linear.bias, 0)
             nn.init.constant_(block.norm1_context.linear.weight, 0)
             nn.init.constant_(block.norm1_context.linear.bias, 0)
@@ -379,7 +392,7 @@ class PyramidFluxTransformer(ModelMixin, ConfigMixin):
             # only the trainable token are taking part in loss computation
             hidden_states = hidden_states[:, -trainable_token_num:]
 
-            # unpatchify
+            # unpatchify hidden_states
             hidden_states = hidden_states.reshape(
                 shape=(batch_size, temp, height, width, self.patch_size, self.patch_size, self.out_channels // 4)
             )
