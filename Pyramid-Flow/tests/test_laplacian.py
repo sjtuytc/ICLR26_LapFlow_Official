@@ -10,10 +10,10 @@ from tqdm import trange
 import random
 
 def down(x, scale):
-    return torch.nn.functional.interpolate(x, size=(x.shape[-2] // scale, x.shape[-1] // 2), mode='bilinear')
+    return torch.nn.functional.interpolate(x, size=(x.shape[-2] // scale, x.shape[-1] // scale), mode='bilinear')
 
 def up(x, scale):
-    return torch.nn.functional.interpolate(x, size=(x.shape[-2] * scale, x.shape[-1] * 2), mode='nearest')
+    return torch.nn.functional.interpolate(x, size=(x.shape[-2] * scale, x.shape[-1] * scale), mode='nearest')
 
 class LaplacianTransformTest(unittest.TestCase):
     def testDownsaple(self):
@@ -64,7 +64,7 @@ class LaplacianTransformTest(unittest.TestCase):
             x = torch.rand((1,1, h, w))
 
             upsample_gt = self.upsampleImplNaive(x, scale)
-            upsample_torch = torch.nn.functional.interpolate(x, size=(h*scale, w*scale), mode='nearest')
+            upsample_torch = up(x, scale)
             assert torch.allclose(upsample_gt, upsample_torch)
 
 
