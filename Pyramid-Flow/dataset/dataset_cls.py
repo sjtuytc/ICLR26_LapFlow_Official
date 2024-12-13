@@ -17,6 +17,7 @@ import numpy as np
 import subprocess
 from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms
+from torchvision.datasets import ImageFolder
 from torchvision.transforms.functional import InterpolationMode
 from torchvision.transforms import functional as F
 
@@ -149,6 +150,26 @@ class ImageTextDataset(Dataset):
             print(f'Load Image Error with {e}')
             return self.__getitem__(random.randint(0, self.__len__() - 1))
 
+# Wrapper for ImageFolder to support PF trainer format in getitem
+class ImagenetImageFolderDataset(ImageFolder):
+    # Initialize the same way
+    def __init__(
+        self, root, transform=None
+    ):
+        super().__init__(root=root, transform=transform)
+    
+    # Return a dict in the same format as imagetextdataset
+    def __getitem__(self, index: int):
+        path, target = self.samples[index]
+        sample = self.loader(path)
+        if self.transform is not None:
+            sample = self.transform(sample)
+        
+        dict_output = { 'video': sample,# Image
+                        'text': target,# called text for compatibility
+                        "identifier": 'image',}
+        return dict_output
+        
 
 class LengthGroupedVideoTextDataset(Dataset):
     """

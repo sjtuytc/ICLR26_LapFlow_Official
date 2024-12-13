@@ -18,10 +18,12 @@ from copy import deepcopy
 
 from dataset import (
     ImageTextDataset,
+    ImagenetImageFolderDataset,
     LengthGroupedVideoTextDataset,
     create_image_text_dataloaders,
     create_length_grouped_video_text_dataloader
 )
+from dataset.dataloaders import IterLoader
 
 from pyramid_dit import (
     PyramidDiTForVideoGeneration,
@@ -68,6 +70,9 @@ from torch.distributed.fsdp.fully_sharded_data_parallel import (
 from torch.distributed.fsdp.wrap import ModuleWrapPolicy, size_based_auto_wrap_policy
 from transformers.models.clip.modeling_clip import CLIPEncoderLayer
 from transformers.models.t5.modeling_t5 import T5Block
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from torchvision import transforms
 
 import accelerate
 from accelerate import Accelerator
@@ -87,6 +92,26 @@ def make_grid(images, rows, cols):
     for i, image in enumerate(images):
         grid.paste(image, box=(i%cols*w, i//cols*h))
     return grid
+
+def center_crop_arr(pil_image, image_size):
+    """
+    Center cropping implementation from ADM.
+    https://github.com/openai/guided-diffusion/blob/8fb3ad9197f16bbc40620447b2742e13458d2831/guided_diffusion/image_datasets.py#L126
+    """
+    while min(*pil_image.size) >= 2 * image_size:
+        pil_image = pil_image.resize(
+            tuple(x // 2 for x in pil_image.size), resample=Image.BOX
+        )
+
+    scale = image_size / min(*pil_image.size)
+    pil_image = pil_image.resize(
+        tuple(round(x * scale) for x in pil_image.size), resample=Image.BICUBIC
+    )
+
+    arr = np.array(pil_image)
+    crop_y = (arr.shape[0] - image_size) // 2
+    crop_x = (arr.shape[1] - image_size) // 2
+    return Image.fromarray(arr[crop_y: crop_y + image_size, crop_x: crop_x + image_size])
 
 
 def get_args():
@@ -134,6 +159,8 @@ def get_args():
 
     # Dataset Cconfig
     parser.add_argument('--anno_file', default='', type=str, help="The annotation jsonl file")
+    parser.add_argument('--dataset_type', default='imagetext', type=str, help='Choose image or imagetext dataset', choices=['imagetext', 'image'])
+    parser.add_argument('--image_dataset_root', default='', type=str, help='Root dir for image dataset in the format of ImageFolder')
     parser.add_argument('--resolution', default='384p', type=str, help="The input resolution", choices=['384p', '768p', '192p'])
 
     # Training set config
@@ -401,26 +428,55 @@ def main(args):
         else:
             raise NotImplementedError(f"resolution {args.resolution} is not implemented")
         
-        # to be replaced with imagenet dataset
-        image_text_dataset = ImageTextDataset(
-            anno_file, 
-            add_normalize=not args.not_add_normalize,
-            ratios=image_ratios, 
-            sizes=image_sizes,
-            use_cls_id=args.model_name == 'dit'  # dit model uses cls id
-        )
+        if args.dataset_type == 'imagetext':
+            # to be replaced with imagenet dataset
+            image_text_dataset = ImageTextDataset(
+                anno_file, 
+                add_normalize=not args.not_add_normalize,
+                ratios=image_ratios, 
+                sizes=image_sizes,  
+                use_cls_id=args.model_name == "dit",
+            )
 
-        train_dataloader = create_image_text_dataloaders(
-            image_text_dataset,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            multi_aspect_ratio=True,
-            epoch=args.seed,
-            sizes=image_sizes,
-            use_distributed=True,
-            world_size=accelerator.num_processes,
-            rank=global_rank,
-        )
+            train_dataloader = create_image_text_dataloaders(
+                image_text_dataset,
+                batch_size=args.batch_size,
+                num_workers=args.num_workers,
+                multi_aspect_ratio=True,
+                epoch=args.seed,
+                sizes=image_sizes,
+                use_distributed=True,
+                world_size=accelerator.num_processes,
+                rank=global_rank,
+            )
+        elif args.dataset_type == 'image':
+            assert len(image_sizes) == 1, "Multiple image sizes not implemented for Imagenet Image dataset"
+
+            transform = transforms.Compose([
+                transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, image_sizes[0][0])),
+                transforms.RandomHorizontalFlip(),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True)
+            ])
+            dataset = ImagenetImageFolderDataset(root=args.image_dataset_root, transform=transform)
+            sampler = DistributedSampler(
+                dataset,
+                num_replicas=1,
+                rank=0,
+                shuffle=True,
+                seed=args.seed
+            )
+            loader = DataLoader(
+                dataset,
+                batch_size=args.batch_size,
+                shuffle=False,
+                sampler=sampler,
+                num_workers=args.num_workers,
+                pin_memory=True,
+                drop_last=True
+            )
+
+            train_dataloader = IterLoader(loader, use_distributed=False, epoch=args.seed)
 
     else:
         assert args.task == 't2v'

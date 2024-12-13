@@ -16,13 +16,28 @@ from pathlib import Path
 from packaging import version
 from copy import deepcopy
 
+<<<<<<< HEAD
 from dataset import (
     ImageTextDataset,
+=======
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from torchvision import transforms
+
+from dataset import (
+    ImageTextDataset,
+    ImagenetImageFolderDataset,
+>>>>>>> 64e9525da402d41dc9898a0608d248a0d5ec5f8b
     LengthGroupedVideoTextDataset,
     create_image_text_dataloaders,
     create_length_grouped_video_text_dataloader
 )
 
+<<<<<<< HEAD
+=======
+from dataset.dataloaders import IterLoader
+
+>>>>>>> 64e9525da402d41dc9898a0608d248a0d5ec5f8b
 from pyramid_dit import (
     MultiscaleCausalDiTForImageGeneration,
     JointTransformerBlock,
@@ -77,7 +92,7 @@ from diffusers.utils import is_wandb_available
 from accelerate.logging import get_logger
 from accelerate.state import AcceleratorState
 from diffusers.optimization import get_scheduler
-from train_pyramid_flow import get_args, make_grid
+from train_pyramid_flow import get_args, make_grid, center_crop_arr
 
 logger = get_logger(__name__)
 
@@ -163,7 +178,6 @@ def build_fsdp_plugin(args):
         optim_state_dict_config=FullOptimStateDictConfig(offload_to_cpu=True, rank0_only=True),
     )
     return fsdp_plugin
-
 
 def main(args):
     logging_dir = Path(args.output_dir, args.logging_dir)
@@ -262,26 +276,56 @@ def main(args):
         else:
             raise NotImplementedError(f"resolution {args.resolution} is not implemented")
         
-        # to be replaced with imagenet dataset
-        image_text_dataset = ImageTextDataset(
-            anno_file, 
-            add_normalize=not args.not_add_normalize,
-            ratios=image_ratios, 
-            sizes=image_sizes,  
-            use_cls_id=args.model_name == "dit",
-        )
+        if args.dataset_type == 'imagetext':
+            # to be replaced with imagenet dataset
+            image_text_dataset = ImageTextDataset(
+                anno_file, 
+                add_normalize=not args.not_add_normalize,
+                ratios=image_ratios, 
+                sizes=image_sizes,  
+                use_cls_id=args.model_name == "dit",
+            )
 
-        train_dataloader = create_image_text_dataloaders(
-            image_text_dataset,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            multi_aspect_ratio=True,
-            epoch=args.seed,
-            sizes=image_sizes,
-            use_distributed=True,
-            world_size=accelerator.num_processes,
-            rank=global_rank,
-        )
+            train_dataloader = create_image_text_dataloaders(
+                image_text_dataset,
+                batch_size=args.batch_size,
+                num_workers=args.num_workers,
+                multi_aspect_ratio=True,
+                epoch=args.seed,
+                sizes=image_sizes,
+                use_distributed=True,
+                world_size=accelerator.num_processes,
+                rank=global_rank,
+            )
+        elif args.dataset_type == 'image':
+            assert len(image_sizes) == 1, "Multiple image sizes not implemented for Imagenet Image dataset"
+
+            transform = transforms.Compose([
+                transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, image_sizes[0][0])),
+                transforms.RandomHorizontalFlip(),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True)
+            ])
+            dataset = ImagenetImageFolderDataset(root=args.image_dataset_root, transform=transform)
+            sampler = DistributedSampler(
+                dataset,
+                num_replicas=1,
+                rank=0,
+                shuffle=True,
+                seed=args.seed
+            )
+            loader = DataLoader(
+                dataset,
+                batch_size=args.batch_size,
+                shuffle=False,
+                sampler=sampler,
+                num_workers=args.num_workers,
+                pin_memory=True,
+                drop_last=True
+            )
+
+            train_dataloader = IterLoader(loader, use_distributed=False, epoch=args.seed)
+        logger.info(f"Dataset contains {len(dataset):,}")
 
     else:
         raise NotImplementedError("Video Generation not supported yet")
