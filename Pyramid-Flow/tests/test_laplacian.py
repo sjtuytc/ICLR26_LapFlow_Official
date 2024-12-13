@@ -1,7 +1,19 @@
 import unittest
+import os
+import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.dirname(SCRIPT_DIR))
 
 import torch
-from torch.nn.functional import interpolate
+from tqdm import trange
+import random
+
+def down(x, scale):
+    return torch.nn.functional.interpolate(x, size=(x.shape[-2] // scale, x.shape[-1] // 2), mode='bilinear')
+
+def up(x, scale):
+    return torch.nn.functional.interpolate(x, size=(x.shape[-2] * scale, x.shape[-1] * 2), mode='nearest')
 
 class LaplacianTransformTest(unittest.TestCase):
     def testDownsaple(self):
@@ -21,5 +33,50 @@ class LaplacianTransformTest(unittest.TestCase):
         y_actual = torch.nn.functional.interpolate(x, size=(4, 4), mode='nearest')# 2, 2 -> 4, 4
 
         assert torch.allclose(y_expected, y_actual)
+
+    def testLaplacianConsistency(self):
+        test_rounds = 100
+        max_resolutions = [32, 64, 128]
+        scales = [2, 4]
+
+        for _ in trange(test_rounds):
+            h = random.choice(max_resolutions)
+            w = h
+            scale = random.choice(scales)
+            x = torch.rand((1,1, h, w), dtype=torch.float64)# For float32 a tolerance increase is required for allclose!
+
+            x_3 = down(down(x, scale), scale)
+            x_2 = down(x, scale) - up(x_3, scale)
+            x_1 = x - up(down(x, scale), scale)
+
+            reconstructed = x_1 + up(x_2, scale) + up(up(x_3, scale), scale)
+
+            assert torch.allclose(reconstructed, x)
+
+    def testUpsample2(self):
+        test_rounds = 100
+        resolutions = [2, 4, 8, 16, 32]
+        scales = [2, 4, 8]
+        for _ in trange(test_rounds):
+            h = random.choice(resolutions)
+            w = h
+            scale = random.choice(scales)
+            x = torch.rand((1,1, h, w))
+
+            upsample_gt = self.upsampleImplNaive(x, scale)
+            upsample_torch = torch.nn.functional.interpolate(x, size=(h*scale, w*scale), mode='nearest')
+            assert torch.allclose(upsample_gt, upsample_torch)
+
+
+    def upsampleImplNaive(self, x, factor):
+        h, w = x.shape[-2], x.shape[-1]
+        newh, neww = h * factor, w * factor
+        upsampled = torch.zeros((1,1, newh, neww))
+        for i in range(h):
+            for j in range(w):
+                for fx in range(factor):
+                    for fy in range(factor):
+                        upsampled[0][0][i * factor + fx][j * factor + fy] = x[0][0][i][j]
+        return upsampled
 
 unittest.main()
