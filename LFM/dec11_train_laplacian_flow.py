@@ -18,13 +18,14 @@ from random import randint
 import torch.nn.functional as F
 import torch.optim as optim
 import torchvision
-from accelerate import Accelerator
+from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
 from EMA import EMA
 from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import copy_source, get_weight, sample_from_model
+from diffusers.models import AutoencoderKL
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -126,18 +127,20 @@ def add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, procedually_training=Tr
 
 # %%
 def train(args):
-    from diffusers.models import AutoencoderKL
+    procedually_training = not args.no_procedually_training
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
+    additional_kwargs = {}
+    if procedually_training:
+        additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
     # Setup accelerator:
     if not args.close_wandb:
-        accelerator = Accelerator(log_with="wandb")
+        accelerator = Accelerator(log_with="wandb", **additional_kwargs)
     else:
-        accelerator = Accelerator()
+        accelerator = Accelerator(**additional_kwargs)
     device = accelerator.device
     dtype = torch.float32
     set_seed(args.seed + accelerator.process_index)
     batch_size = args.batch_size
-    procedually_training = not args.no_procedually_training
     dataset = get_dataset(args)
     data_loader = torch.utils.data.DataLoader(
         dataset,
@@ -167,7 +170,7 @@ def train(args):
         optimizer = EMA(optimizer, ema_decay=args.ema_decay)
 
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
-
+    random_generator = torch.Generator(device=device)
     data_loader, model, optimizer, scheduler = accelerator.prepare(data_loader, model, optimizer, scheduler)
 
     exp = args.exp
@@ -276,13 +279,14 @@ def train(args):
             # sample t
             t = torch.rand((x_1.size(0),), dtype=dtype, device=device)
             if procedually_training:
-                phase_selector = randint(0, 2)
+                phase_selector = torch.randint(0, 3, size=(1,), generator=random_generator, device=device).item()
                 if phase_selector == 0:  # smallest scale, scale 3 in our paper
                     t = t * TIME_SEG_T2
                 elif phase_selector == 1:
                     t = TIME_SEG_T2 + t * (TIME_SEG_T1 - TIME_SEG_T2)
                 else:
                     t = TIME_SEG_T1 + t * (1 - TIME_SEG_T1)
+            
             t = t.view(-1, 1, 1, 1)
             x_0 = torch.randn_like(x_1)
             x_0_all_scales = generate_laplacian_pyramid(max_res_data=x_0)

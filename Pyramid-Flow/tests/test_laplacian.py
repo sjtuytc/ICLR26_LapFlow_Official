@@ -26,7 +26,7 @@ class LaplacianTransformTest(unittest.TestCase):
             down_result = down(x, scale=2)
             assert torch.allclose(avg_pool_result, down_result)
 
-    def testInterpolationPool(self):
+    def testInterpolationUpsample(self):
         test_rounds = 100
         resolutions = [8, 16, 32]
         for _ in trange(test_rounds):

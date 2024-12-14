@@ -18,7 +18,7 @@ CUDA_VISIBLE_DEVICES=1 python train_flow_latent.py --exp debug --dataset imagDen
     --use_grad_checkpointing 
 
 # train ours
-CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12124 dec11_train_laplacian_flow.py --exp dec13_ours_laplacian_flow \
+CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12124 dec11_train_laplacian_flow.py --exp dec14_ours_w_procedurelly_training \
     --dataset imagenet_256 --datadir ./data/imagenet-10/ \
     --batch_size 160 --num_epoch 3800 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
@@ -35,7 +35,6 @@ python test_flow_latent.py --exp imnet_f8_ditb2 \
         --master_port 12004 --num_process_per_node 1 \
         --method dopri5 --num_steps 0 \
         --model_type DiT-B/2 --num_classes 11 --label_dropout 0.
-
 
 # test ours
 python dec12_test_laplacian_flow.py --exp dec13_ours_laplacian_flow \
