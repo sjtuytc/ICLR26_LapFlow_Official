@@ -22,7 +22,7 @@ from torch import nn
 from torch.multiprocessing import Process
 from torchdiffeq import odeint_adjoint as odeint
 from tqdm import tqdm
-from dec11_train_laplacian_flow import generate_laplacian_pyramid, recover_from_laplacian_pyramid
+from dec11_train_laplacian_flow import generate_laplacian_pyramid, recover_from_laplacian_pyramid, TIME_SEG_T1, TIME_SEG_T2
 
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
@@ -40,7 +40,7 @@ class NFECount(nn.Module):
         return self.model(t, x, *args, **kwargs)
 
 
-def sample_from_laplacian_model(model, noise_laplacian, model_kwargs, args):
+def sample_from_laplacian_model(model, noise_laplacian, model_kwargs, args, separated_targets=True):
     if args.method in ADAPTIVE_SOLVER:
         options = {
             "dtype": torch.float64,
@@ -50,7 +50,7 @@ def sample_from_laplacian_model(model, noise_laplacian, model_kwargs, args):
     if args.compute_nfe:
         raise NotImplementedError("NFE computation is not supported for Laplacian models.")
 
-    t = torch.tensor([1.0, 0.0], device="cuda")
+    
 
     def denoiser(t, noise_laplacian):
         if args.cfg_scale > 1.0:
@@ -58,21 +58,37 @@ def sample_from_laplacian_model(model, noise_laplacian, model_kwargs, args):
         else:
             return model(t, noise_laplacian, **model_kwargs)
 
-    pred_laplacian_data = odeint(
-        denoiser,
-        tuple(noise_laplacian),
-        t,
-        method=args.method,
-        atol=args.atol,
-        rtol=args.rtol,
-        adjoint_method=args.method,
-        adjoint_atol=args.atol,
-        adjoint_rtol=args.rtol,
-        options=options,
-        adjoint_params=model.parameters(),
-    )
-    pred_laplacian_data = [x[-1] for x in pred_laplacian_data]
-    fake_image = recover_from_laplacian_pyramid(pred_laplacian_data)
+    if separated_targets:  # this should be consistent with train_laplacian_flow.py sample_from_laplacian_model
+        dtype = noise_laplacian[0].dtype
+        t = torch.tensor([1.0, TIME_SEG_T1], dtype=dtype, device="cuda")
+        noise_stage_0 = tuple([noise_laplacian[0]])
+        denoised_stage_0 = odeint(denoiser, noise_stage_0, t, method=args.method,
+            atol=args.atol, rtol=args.rtol, adjoint_method=args.method, adjoint_atol=args.atol,
+            adjoint_rtol=args.rtol, options=options, adjoint_params=model.parameters())
+        denoised_stage_0 = [x[-1] for x in denoised_stage_0]
+        assert len(denoised_stage_0) == 1, "stage 0 only takes 1 scale"
+        t = torch.tensor([1.0, TIME_SEG_T2], dtype=dtype, device="cuda")
+        noise_stage_1 = tuple([denoised_stage_0[0], noise_laplacian[1] * (1 - TIME_SEG_T2)])  # use the denoised result from stage 0
+        denoised_stage_1 = odeint(denoiser, noise_stage_1, t, method=args.method,
+            atol=args.atol, rtol=args.rtol, adjoint_method=args.method, adjoint_atol=args.atol,
+            adjoint_rtol=args.rtol, options=options, adjoint_params=model.parameters())
+        denoised_stage_1 = [x[-1] for x in denoised_stage_1]
+        assert len(denoised_stage_1) == 2, "stage 1 takes 2 scales"
+        t = torch.tensor([1.0, TIME_SEG_T1], dtype=dtype, device="cuda")
+        noise_stage_2 = tuple([denoised_stage_1[0], denoised_stage_1[1], noise_laplacian[2] * (1 - TIME_SEG_T1)])  # use the denoised result from stage 1
+        denoised_stage_2 = odeint(denoiser, noise_stage_2, t, method=args.method,
+            atol=args.atol, rtol=args.rtol, adjoint_method=args.method, adjoint_atol=args.atol,
+            adjoint_rtol=args.rtol, options=options, adjoint_params=model.parameters())
+        denoised_stage_2 = [x[-1] for x in denoised_stage_2]
+        assert len(denoised_stage_2) == 3, "stage 2 takes 3 scales"
+        fake_image = recover_from_laplacian_pyramid(denoised_stage_2)       
+    else:
+        t = torch.tensor([1.0, 0.0], device="cuda")
+        pred_laplacian_data = odeint(denoiser, tuple(noise_laplacian), t, method=args.method,
+            atol=args.atol, rtol=args.rtol, adjoint_method=args.method, adjoint_atol=args.atol,
+            adjoint_rtol=args.rtol, options=options, adjoint_params=model.parameters())
+        pred_laplacian_data = [x[-1] for x in pred_laplacian_data]
+        fake_image = recover_from_laplacian_pyramid(pred_laplacian_data)
     if args.compute_nfe:
         return fake_image, model.nfe
     return fake_image
@@ -143,9 +159,9 @@ def sample_and_test(rank, gpu, args):
     # )
 
     print("Finish loading model")
-    # loading weights from ddp in single gpu
-    for key in list(ckpt.keys()):
-        ckpt[key[7:]] = ckpt.pop(key)
+    # # loading weights from ddp in single gpu  # TODO: check if this is necessary
+    # for key in list(ckpt.keys()):
+    #     ckpt[key[7:]] = ckpt.pop(key)
     model.load_state_dict(ckpt, strict=True)
     model.eval()
 

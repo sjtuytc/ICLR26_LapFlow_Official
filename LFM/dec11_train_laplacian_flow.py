@@ -30,6 +30,8 @@ from train_flow_latent import copy_source, get_weight, sample_from_model
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 LAPLACIAN_SCALING_FACTOR = 2 # won't change the scaling factor
+TIME_SEG_T1 = 0.67
+TIME_SEG_T2 = 0.33
 
 
 def down(x):
@@ -39,7 +41,7 @@ def down(x):
 
 def up(x):
     x_height, x_width = x.shape[-2], x.shape[-1]
-    return F.interpolate(x, size=(x_height * LAPLACIAN_SCALING_FACTOR, x_width * LAPLACIAN_SCALING_FACTOR), mode='bilinear')
+    return F.interpolate(x, size=(x_height * LAPLACIAN_SCALING_FACTOR, x_width * LAPLACIAN_SCALING_FACTOR), mode='nearest')
 
 
 def generate_laplacian_pyramid(max_res_data, disable_residual=False):
@@ -47,9 +49,9 @@ def generate_laplacian_pyramid(max_res_data, disable_residual=False):
         laplacian_data = [down(down(max_res_data)), down(max_res_data), max_res_data]
     else:
         # only support 3 scales for now
-        x3 = down(down(max_res_data)) # smallest scale
-        x2 = down(max_res_data) - up(x3)
-        x1 = max_res_data - up(down(max_res_data))
+        x3 = down(down(max_res_data)) # smallest scale # 2a
+        x2 = down(max_res_data) - up(x3) # 2b
+        x1 = max_res_data - up(down(max_res_data)) # 2c
         laplacian_data = [x3, x2, x1]
     return laplacian_data # List of tensors, ordered min_res to max_res
 
@@ -63,13 +65,62 @@ def recover_from_laplacian_pyramid(laplacian_data, disable_residual=False):
         return x3
 
 
-def sample_from_laplacian_model(model, noise_laplacian):
+def sample_from_laplacian_model(model, noise_laplacian, separated_targets=True):
     dtype = noise_laplacian[0].dtype
-    t = torch.tensor([1.0, 0.0], dtype=dtype, device="cuda")
-    pred_laplacian_data = odeint(model, tuple(noise_laplacian), t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
-    pred_laplacian_data = [x[-1] for x in pred_laplacian_data] # get the last timestep
-    image = recover_from_laplacian_pyramid(pred_laplacian_data)
+    if separated_targets:
+        t = torch.tensor([0.0, TIME_SEG_T2], dtype=dtype, device="cuda")
+        noise_stage_0 = tuple([noise_laplacian[0]])
+        denoised_stage_0 = odeint(model, noise_stage_0, t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
+        denoised_stage_0 = [x[-1] for x in denoised_stage_0]
+        assert len(denoised_stage_0) == 1, "stage 0 only takes 1 scale"
+        t = torch.tensor([TIME_SEG_T2, TIME_SEG_T1], dtype=dtype, device="cuda")
+        noise_stage_1 = tuple([denoised_stage_0[0], noise_laplacian[1] * (1 - TIME_SEG_T2)])  # use the denoised result from stage 0
+        denoised_stage_1 = odeint(model, noise_stage_1, t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
+        denoised_stage_1 = [x[-1] for x in denoised_stage_1]
+        assert len(denoised_stage_1) == 2, "stage 1 only takes 2 scales"
+        t = torch.tensor([TIME_SEG_T1, 1.0], dtype=dtype, device="cuda")
+        noise_stage_2 = tuple([denoised_stage_1[0], denoised_stage_1[1], noise_laplacian[2] * (1 - TIME_SEG_T1)])  # use the denoised result from stage 1
+        denoised_stage_2 = odeint(model, noise_stage_2, t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
+        denoised_stage_2 = [x[-1] for x in denoised_stage_2]
+        assert len(denoised_stage_2) == 3, "stage 2 takes 3 scales"
+        image = recover_from_laplacian_pyramid(denoised_stage_2)
+    else:
+        t = torch.tensor([1.0, 0.0], dtype=dtype, device="cuda")
+        pred_laplacian_data = odeint(model, tuple(noise_laplacian), t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
+        pred_laplacian_data = [x[-1] for x in pred_laplacian_data] # get the last timestep
+        image = recover_from_laplacian_pyramid(pred_laplacian_data)
     return image
+
+
+def add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, separated_targets=True):
+    # 1 is real noise, 0 is real data
+    # create targets and model inputs for all scales
+    z_t_all_scales, u_all_scales = [], []
+    assert len(x_0_all_scales) == len(x_1_all_scales) == 3, "procedurelly training is not supported now"
+    if separated_targets:
+        idx = 0
+        for x_0, x_1 in zip(x_0_all_scales, x_1_all_scales):
+            if idx == 0:  # smallest scale
+                z_t = (1e-5 + (1 - 1e-5) * t) * x_1  + (1 - t) * x_0   # eq 4a 
+                u = (1 - 1e-5) * x_1 - x_0  # eq 4c
+            elif idx == 1:
+                z_t = (1e-5 + (1 - 1e-5) * t - TIME_SEG_T2) * x_1 / (1 - TIME_SEG_T2) + (1 - t) * x_0  # eq 6
+                u = (1 - 1e-5) * x_1 / (1 - TIME_SEG_T2) - x_0  # eq 7
+            else:  # largest scale
+                assert idx == 2, "only support 3 scales for now"
+                z_t = (1e-5 + (1 - 1e-5) * t - TIME_SEG_T1) * x_1 / (1 - TIME_SEG_T1) + (1 - t) * x_0 # eq 9
+                u = (1 - 1e-5) * x_1 / (1 - TIME_SEG_T1) - x_0  # eq 10
+            idx += 1
+            z_t_all_scales.append(z_t)
+            u_all_scales.append(u)
+    else:
+        for x_0, x_1 in zip(x_0_all_scales, x_1_all_scales):
+            z_t = (1 - t) * x_0 + (1e-5 + (1 - 1e-5) * t) * x_1
+            u = (1 - 1e-5) * x_1 - x_0
+            z_t_all_scales.append(z_t)
+            u_all_scales.append(u)
+    return z_t_all_scales, u_all_scales
+
 
 # %%
 def train(args):
@@ -164,20 +215,20 @@ def train(args):
     log_steps = 0
     start_time = time()
     for epoch in range(init_epoch, args.num_epoch + 1):
-        for iteration, (x, y) in enumerate(data_loader):
-            x_0 = x.to(device, dtype=dtype, non_blocking=True)
+        for iteration, (x_from_loader, y) in enumerate(data_loader):
+            x_1 = x_from_loader.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
             model.zero_grad()
             if is_latent_data:
-                z_0 = x_0 * args.scale_factor
+                x_1 = x_1 * args.scale_factor
             else:
-                z_0 = first_stage_model.encode(x_0).latent_dist.sample().mul_(args.scale_factor)
+                x_1 = first_stage_model.encode(x_1).latent_dist.sample().mul_(args.scale_factor)
 
             if accelerator.is_main_process and iteration == 0:  # save image and checkpoint
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        rand = torch.randn_like(z_0)[:4]
+                        rand = torch.randn_like(x_1)[:4]
                         if y is not None:
                             class_sample = y[:4]
                         rand_pyramid = generate_laplacian_pyramid(rand)
@@ -220,19 +271,14 @@ def train(args):
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
 
             # sample t
-            t = torch.rand((z_0.size(0),), dtype=dtype, device=device)
+            t = torch.rand((x_1.size(0),), dtype=dtype, device=device)
             t = t.view(-1, 1, 1, 1)
-            z_1 = torch.randn_like(z_0)
-            z_0_all_scales = generate_laplacian_pyramid(max_res_data=z_0)
-            z_1_all_scales = generate_laplacian_pyramid(max_res_data=z_1)
+            
+            x_0 = torch.randn_like(x_1)
+            x_0_all_scales = generate_laplacian_pyramid(max_res_data=x_0)
+            x_1_all_scales = generate_laplacian_pyramid(max_res_data=x_1)
             # 1 is real noise, 0 is real data
-            # create targets and model inputs for all scales
-            z_t_all_scales, u_all_scales = [], []
-            for z_0, z_1 in zip(z_0_all_scales, z_1_all_scales):
-                z_t = (1 - t) * z_0 + (1e-5 + (1 - 1e-5) * t) * z_1
-                u = (1 - 1e-5) * z_1 - z_0
-                z_t_all_scales.append(z_t)
-                u_all_scales.append(u)
+            z_t_all_scales, u_all_scales = add_pyramid_noise(x_0_all_scales, x_1_all_scales, t)
             # estimate velocity
             v_list = model(t.squeeze(), z_t_all_scales, y)
             loss_all_scales, loss = [], 0

@@ -5,21 +5,22 @@ TIME_SEG_T2 = 0.33
 
 # Define the functions for Signal-to-Noise Ratio (SNR) for three scales
 def snr_scale1(t):
-    return (1 - t) / (t - TIME_SEG_T1 + 1e-8) * (1 - TIME_SEG_T1)    # Adjusted scale
+    return (t - TIME_SEG_T1) * (1 - TIME_SEG_T1) / (1-t)    # Adjusted scale
 
 def snr_scale2(t):
-    return (1 - t) / (t - TIME_SEG_T2 + 1e-8) * (1 - TIME_SEG_T2)   # Adjusted scale
+    return (t - TIME_SEG_T2) / (1 - TIME_SEG_T2) / (1-t)  # Adjusted scale
 
 def snr_scale3(t):
-    return (1-t) / t  # Adjusted scale
+    return t / (1-t) # Adjusted scale
 
 # Generate data
-x1 = np.linspace(TIME_SEG_T2 + 0.01, 0.99, 500)  # t from 0 to 1
-x2 = np.linspace(TIME_SEG_T1 + 0.01, 0.99, 500)  # t from 0 to 1
-x3 = np.linspace(0.01, 0.99, 500)  # t from 0 to 1
-real_x1 = np.linspace(0.01, TIME_SEG_T2, 500)  # t from 0 to 1
+epsilon = 1e-5 # for stability
+x1 = np.linspace(TIME_SEG_T2, 1 - epsilon, 500)  # t from 0 to 1
+x2 = np.linspace(TIME_SEG_T1, 1 - epsilon, 500)  # t from 0 to 1
+x3 = np.linspace(epsilon, 1 - epsilon, 500)  # t from 0 to 1
+real_x1 = np.linspace(TIME_SEG_T1, 1 - epsilon, 500)  # t from 0 to 1
 real_x2 = np.linspace(TIME_SEG_T2, TIME_SEG_T1, 500)  # t from 0 to 1
-real_x3 = np.linspace(TIME_SEG_T1, 0.99, 500)  # t from 0 to 1
+real_x3 = np.linspace(epsilon, TIME_SEG_T2, 500)  # t from 0 to 1
 
 y1 = snr_scale1(x1)
 y2 = snr_scale2(x2)
