@@ -14,7 +14,7 @@ from time import time
 import datetime
 import torch
 from omegaconf import OmegaConf
-
+from random import randint
 import torch.nn.functional as F
 import torch.optim as optim
 import torchvision
@@ -92,11 +92,13 @@ def sample_from_laplacian_model(model, noise_laplacian, separated_targets=True):
     return image
 
 
-def add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, separated_targets=True):
+def add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, procedually_training=True, separated_targets=True, phase_selector=None):
     # 0 is real noise, 1 is real data
     # add noise to the pure data, and get noised latent (model input) and training targets
     z_t_all_scales, u_all_scales = [], []
-    assert len(x_0_all_scales) == len(x_1_all_scales) == 3, "procedurelly training is not supported now"
+    if procedually_training:
+        assert phase_selector is not None, "phase_selector must be provided"
+        x_0_all_scales, x_1_all_scales = x_0_all_scales[:phase_selector+1], x_1_all_scales[:phase_selector+1]
     if separated_targets:
         idx = 0
         for x_0, x_1 in zip(x_0_all_scales, x_1_all_scales):
@@ -135,6 +137,7 @@ def train(args):
     dtype = torch.float32
     set_seed(args.seed + accelerator.process_index)
     batch_size = args.batch_size
+    procedually_training = not args.no_procedually_training
     dataset = get_dataset(args)
     data_loader = torch.utils.data.DataLoader(
         dataset,
@@ -272,13 +275,22 @@ def train(args):
 
             # sample t
             t = torch.rand((x_1.size(0),), dtype=dtype, device=device)
+            if procedually_training:
+                phase_selector = randint(0, 2)
+                if phase_selector == 0:  # smallest scale, scale 3 in our paper
+                    t = t * TIME_SEG_T2
+                elif phase_selector == 1:
+                    t = TIME_SEG_T2 + t * (TIME_SEG_T1 - TIME_SEG_T2)
+                else:
+                    t = TIME_SEG_T1 + t * (1 - TIME_SEG_T1)
             t = t.view(-1, 1, 1, 1)
-            
             x_0 = torch.randn_like(x_1)
             x_0_all_scales = generate_laplacian_pyramid(max_res_data=x_0)
             x_1_all_scales = generate_laplacian_pyramid(max_res_data=x_1)
             # 0 is real noise, 1 is real data
-            z_t_all_scales, u_all_scales = add_pyramid_noise(x_0_all_scales, x_1_all_scales, t)
+            z_t_all_scales, u_all_scales = add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, 
+                                                             procedually_training=procedually_training,
+                                                             separated_targets=True, phase_selector=phase_selector)
             # estimate velocity
             v_list = model(t.squeeze(), z_t_all_scales, y)
             loss_all_scales, loss = [], 0
@@ -415,6 +427,7 @@ if __name__ == "__main__":
     parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
     parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
+    parser.add_argument("--no_procedually_training", action="store_true", default=False)
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
     parser.add_argument("--ema_decay", type=float, default=0.9999, help="decay rate for EMA")
     parser.add_argument("--save_content", action="store_true", default=False)
