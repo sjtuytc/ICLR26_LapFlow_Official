@@ -16,6 +16,26 @@ def up(x, scale):
     return torch.nn.functional.interpolate(x, size=(x.shape[-2] * scale, x.shape[-1] * scale), mode='nearest')
 
 class LaplacianTransformTest(unittest.TestCase):
+    def testInterpolationPool(self):
+        test_rounds = 100
+        resolutions = [8, 16, 32]
+        for _ in trange(test_rounds):
+            x = torch.rand((1,1, resolutions[-1], resolutions[-1]), dtype=torch.float64)# For float32 a tolerance increase is required for allclose!
+            avg_pool_operator = torch.nn.AvgPool2d(kernel_size=2, stride=2)
+            avg_pool_result = avg_pool_operator(x)
+            down_result = down(x, scale=2)
+            assert torch.allclose(avg_pool_result, down_result)
+
+    def testInterpolationPool(self):
+        test_rounds = 100
+        resolutions = [8, 16, 32]
+        for _ in trange(test_rounds):
+            x = torch.rand((1,1, resolutions[-1], resolutions[-1]), dtype=torch.float64)# For float32 a tolerance increase is required for allclose!
+            upsample = torch.nn.Upsample(scale_factor=2, mode='nearest')
+            upsample_res = upsample(x)
+            up_result = up(x, scale=2)
+            assert torch.allclose(upsample_res, up_result)
+
     def testDownsaple(self):
         x = torch.tensor([[0, 1], [2, 3]], dtype=torch.float32).unsqueeze(0).unsqueeze(0)# 2, 2
         y_expected = torch.tensor([[1.5]], dtype=torch.float32).unsqueeze(0).unsqueeze(0)# Expected averaging
