@@ -85,7 +85,7 @@ def sample_from_laplacian_model(model, noise_laplacian, separated_targets=True):
         assert len(denoised_stage_2) == 3, "stage 2 takes 3 scales"
         image = recover_from_laplacian_pyramid(denoised_stage_2)
     else:
-        t = torch.tensor([1.0, 0.0], dtype=dtype, device="cuda")
+        t = torch.tensor([0.0, 1.0], dtype=dtype, device="cuda")
         pred_laplacian_data = odeint(model, tuple(noise_laplacian), t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
         pred_laplacian_data = [x[-1] for x in pred_laplacian_data] # get the last timestep
         image = recover_from_laplacian_pyramid(pred_laplacian_data)
@@ -93,8 +93,8 @@ def sample_from_laplacian_model(model, noise_laplacian, separated_targets=True):
 
 
 def add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, separated_targets=True):
-    # 1 is real noise, 0 is real data
-    # create targets and model inputs for all scales
+    # 0 is real noise, 1 is real data
+    # add noise to the pure data, and get noised latent (model input) and training targets
     z_t_all_scales, u_all_scales = [], []
     assert len(x_0_all_scales) == len(x_1_all_scales) == 3, "procedurelly training is not supported now"
     if separated_targets:
@@ -108,8 +108,8 @@ def add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, separated_targets=True)
                 u = (1 - 1e-5) * x_1 / (1 - TIME_SEG_T2) - x_0  # eq 7
             else:  # largest scale
                 assert idx == 2, "only support 3 scales for now"
-                z_t = (1e-5 + (1 - 1e-5) * t - TIME_SEG_T1) * x_1 / (1 - TIME_SEG_T1) + (1 - t) * x_0 # eq 9
-                u = (1 - 1e-5) * x_1 / (1 - TIME_SEG_T1) - x_0  # eq 10
+                z_t = (1e-5 + (1 - 1e-5) * t - TIME_SEG_T1) * x_1 / (1 - TIME_SEG_T1) + (1 - t) * x_0 # eq 10
+                u = (1 - 1e-5) * x_1 / (1 - TIME_SEG_T1) - x_0  # eq 11
             idx += 1
             z_t_all_scales.append(z_t)
             u_all_scales.append(u)
@@ -277,7 +277,7 @@ def train(args):
             x_0 = torch.randn_like(x_1)
             x_0_all_scales = generate_laplacian_pyramid(max_res_data=x_0)
             x_1_all_scales = generate_laplacian_pyramid(max_res_data=x_1)
-            # 1 is real noise, 0 is real data
+            # 0 is real noise, 1 is real data
             z_t_all_scales, u_all_scales = add_pyramid_noise(x_0_all_scales, x_1_all_scales, t)
             # estimate velocity
             v_list = model(t.squeeze(), z_t_all_scales, y)
