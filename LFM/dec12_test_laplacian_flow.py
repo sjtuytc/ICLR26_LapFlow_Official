@@ -300,8 +300,9 @@ def sample_and_test(rank, gpu, args):
             kwargs = {"batch_size": 200, "device": device, "dims": 2048}
             fid = calculate_fid_given_paths(paths=paths, **kwargs)
             print("FID = {}".format(fid))
-            with open(args.output_log, "a") as f:
-                f.write("Epoch = {}, FID = {}\n".format(args.epoch_id, fid))
+            if len(args.output_log) > 0:
+                with open(args.output_log, "a") as f:
+                    f.write("Epoch = {}, FID = {}\n".format(args.epoch_id, fid))
         dist.barrier()
         dist.destroy_process_group()
     else:
