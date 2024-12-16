@@ -204,6 +204,7 @@ def sample_and_test(rank, gpu, args):
             else:
                 model_kwargs = dict(y=y)
         rand_pyramid = generate_laplacian_pyramid(x)
+        
         if not args.use_karras_samplers:
             fake_sample = sample_from_laplacian_model(model, rand_pyramid, model_kwargs, args)
         else:

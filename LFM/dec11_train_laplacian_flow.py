@@ -216,7 +216,7 @@ def train(args):
     else:
         global_step, epoch, init_epoch = 0, 0, 0
 
-    use_label = True if "imagenet" in args.dataset else False
+    use_label = True  # only support use label for now
     is_latent_data = True if "latent" in args.dataset else False
     log_steps = 0
     start_time = time()
@@ -225,7 +225,9 @@ def train(args):
             x_1 = x_from_loader.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
             model.zero_grad()
-            if is_latent_data:
+            if args.image_space:
+                x_1 = x_1  # don't call encoder
+            elif is_latent_data:
                 x_1 = x_1 * args.scale_factor
             else:
                 x_1 = first_stage_model.encode(x_1).latent_dist.sample().mul_(args.scale_factor)
@@ -234,13 +236,19 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        rand = torch.randn_like(x_1)[:4]
+                        sample_num = 8
+                        rand = torch.randn_like(x_1)[:sample_num]
                         if y is not None:
-                            class_sample = y[:4]
+                            class_sample = y[:sample_num]  # check this line
+                        else:
+                            class_sample = None
                         rand_pyramid = generate_laplacian_pyramid(rand)
                         sample_model = partial(model, y=class_sample)
                         generated_latent = sample_from_laplacian_model(sample_model, rand_pyramid)
-                        generated_image = first_stage_model.decode(generated_latent / args.scale_factor).sample
+                        if args.image_space:
+                            generated_image = generated_latent
+                        else:
+                            generated_image = first_stage_model.decode(generated_latent / args.scale_factor).sample
                     wandb_tracker = accelerator.get_tracker("wandb")
                     wandb_tracker.log({"samples": wandb.Image(generated_image)}, step=global_step)
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
@@ -364,7 +372,7 @@ if __name__ == "__main__":
     parser.add_argument("--scale_factor", type=float, default=0.18215, help="size of image")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="in channel image")
-    parser.add_argument("--nf", type=int, default=256, help="channel of model")
+    # parser.add_argument("--nf", type=int, default=256, help="channel of model")
     parser.add_argument(
         "--num_res_blocks",
         type=int,
@@ -436,6 +444,7 @@ if __name__ == "__main__":
     parser.add_argument("--ema_decay", type=float, default=0.9999, help="decay rate for EMA")
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
+    parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument(
         "--save_content_every",
         type=int,
