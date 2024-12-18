@@ -24,7 +24,7 @@ from datasets_prep import get_dataset
 from EMA import EMA
 from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
-from train_flow_latent import copy_source, get_weight, sample_from_model
+from train_flow_latent import copy_source, get_weight, sample_from_model, get_running_mean
 from diffusers.models import AutoencoderKL
 
 # faster training
@@ -219,6 +219,7 @@ def train(args):
     use_label = True  # only support use label for now
     is_latent_data = True if "latent" in args.dataset else False
     log_steps = 0
+    report_dict = {}
     start_time = time()
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x_from_loader, y) in enumerate(data_loader):
@@ -306,14 +307,16 @@ def train(args):
             # estimate velocity
             v_list = model(t.squeeze(), z_t_all_scales, y)
             loss_all_scales, loss = [], 0
-            for v, u in zip(v_list, u_all_scales):
+            for idx, v, u in zip([0, 1, 2], v_list, u_all_scales):
                 cur_loss = F.mse_loss(v, u)
                 loss_all_scales.append(cur_loss)
-                loss += cur_loss
+                cur_balance_factor = getattr(args, f"loss_{idx}_balance_factor")
+                loss += cur_loss * cur_balance_factor
             accelerator.backward(loss)
-            report_dict = {"loss": loss.item(), "epoch": epoch}
+            report_dict = {"loss": get_running_mean(report_dict, "loss", loss.item()), "epoch": epoch}
+            report_dict[f"loss_phase_{phase_selector}"] = get_running_mean(report_dict, f"loss_phase_{phase_selector}", loss.item())
             for i, loss in enumerate(loss_all_scales):
-                report_dict[f"loss_{i}"] = loss.item()
+                report_dict[f"loss_scale_{i}"] = get_running_mean(report_dict, f"loss_{i}", loss.item())
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             global_step += 1
@@ -339,40 +342,19 @@ def train(args):
     accelerator.print("Training finished.")
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("ddgan parameters")
+    parser = argparse.ArgumentParser("flow matching parameters")
     parser.add_argument("--seed", type=int, default=1024, help="seed used for initialization")
     parser.add_argument("--resume", action="store_true", default=False)
     parser.add_argument("--model_ckpt", type=str, default=None, help="Model ckpt to init from")
-    parser.add_argument(
-        "--model_type",
-        type=str,
-        default="adm",
-        help="model_type",
-        choices=[
-            "adm",
-            "ncsn++",
-            "ddpm++",
-            "DiT-B/2",
-            "DiT-L/2",
-            "DiT-L/4",
-            "DiT-XL/2",
-            "MultiScaleDiT-B/2",
-            "MultiScaleDiT-L/2",
-            "MultiScaleDiT-L/4",
-            "MultiScaleDiT-XL/2",
-        ],
-    )
+    parser.add_argument("--model_type", type=str, default="adm", help="model_type", 
+                        choices=["adm", "ncsn++", "ddpm++", "DiT-B/2", "DiT-L/2", "DiT-L/4",
+                                 "DiT-XL/2", "MultiScaleDiT-B/2", "MultiScaleDiT-L/2",
+                                 "MultiScaleDiT-L/4", "MultiScaleDiT-XL/2"])
     parser.add_argument("--image_size", type=int, default=32, help="size of image")
-    parser.add_argument(
-        "--f",
-        type=int,
-        default=8,
-        help="downsample rate of input image by the autoencoder",
-    )
+    parser.add_argument("--f", type=int, default=8, help="downsample rate of input image by the autoencoder")
     parser.add_argument("--scale_factor", type=float, default=0.18215, help="size of image")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="in channel image")
-    # parser.add_argument("--nf", type=int, default=256, help="channel of model")
     parser.add_argument(
         "--num_res_blocks",
         type=int,
@@ -419,7 +401,6 @@ if __name__ == "__main__":
     parser.add_argument("--num_heads", type=int, default=4, help="number of head")
     parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
     parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
-
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
 
     # training
@@ -438,6 +419,9 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=5e-4, help="learning rate g")
     parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
     parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
+    parser.add_argument("--loss_0_balance_factor", type=float, default=1.0, help="balance factor for loss 0")
+    parser.add_argument("--loss_1_balance_factor", type=float, default=0.5, help="balance factor for loss 1")
+    parser.add_argument("--loss_2_balance_factor", type=float, default=0.5, help="balance factor for loss 2")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
     parser.add_argument("--no_procedually_training", action="store_true", default=False)
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")

@@ -29,6 +29,13 @@ torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
 
+def get_running_mean(report_dict, loss_name, loss_value, running_mean_factor=0.99):
+    if loss_name not in report_dict:
+        return loss_value
+    else:
+        return running_mean_factor * report_dict[loss_name] + (1 - running_mean_factor) * loss_value
+
+
 def copy_source(file, output_dir):
     shutil.copyfile(file, os.path.join(output_dir, os.path.basename(file)))
 
