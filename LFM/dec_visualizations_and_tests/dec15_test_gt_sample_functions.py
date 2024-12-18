@@ -66,7 +66,6 @@ def recover_from_laplacian_pyramid(laplacian_data, disable_residual=False):
         return x3
 
 
-
 def gt_denoiser(x_0_all_scales, x_1_all_scales):
     def model(a, b):
         u_all_scales, idx = [], 0

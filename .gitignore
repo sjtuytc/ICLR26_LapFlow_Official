@@ -4,6 +4,8 @@
 .DS_Store
 .idea/*
 .vscode/*
+LFM/.vscode
+LFM/.vscode/*
 llava/
 _vis_cached/
 _auto_*

@@ -181,7 +181,7 @@ def sample_and_test(rank, gpu, args):
     generator = get_generator(args.generator, args.n_sample, seed)
 
     def run_sampling(num_samples, generator, cls_index=None):
-        x = generator.randn(num_samples, 4, args.image_size // 8, args.image_size // 8).to(device)
+        x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
         if args.num_classes in [None, 1]:
             model_kwargs = {}
         else:
@@ -204,7 +204,7 @@ def sample_and_test(rank, gpu, args):
             else:
                 model_kwargs = dict(y=y)
         rand_pyramid = generate_laplacian_pyramid(x)
-        
+
         if not args.use_karras_samplers:
             fake_sample = sample_from_laplacian_model(model, rand_pyramid, model_kwargs, args)
         else:
@@ -213,7 +213,10 @@ def sample_and_test(rank, gpu, args):
         if args.cfg_scale > 1.0:
             fake_sample, _ = fake_sample.chunk(2, dim=0)  # Remove null class samples
 
-        fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+        if args.image_space:
+            fake_image = fake_sample
+        else:
+            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         return fake_image
 
     if args.compute_nfe:
@@ -420,6 +423,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
     parser.add_argument("--perturb", action="store_true", default=False)
+    parser.add_argument("--image_space", action="store_true", default=False)
 
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")
