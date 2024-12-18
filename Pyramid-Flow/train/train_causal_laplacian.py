@@ -16,6 +16,10 @@ from pathlib import Path
 from packaging import version
 from copy import deepcopy
 
+<<<<<<< HEAD
+from dataset import (
+    ImageTextDataset,
+=======
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from torchvision import transforms
@@ -23,13 +27,17 @@ from torchvision import transforms
 from dataset import (
     ImageTextDataset,
     ImagenetImageFolderDataset,
+>>>>>>> 64e9525da402d41dc9898a0608d248a0d5ec5f8b
     LengthGroupedVideoTextDataset,
     create_image_text_dataloaders,
     create_length_grouped_video_text_dataloader
 )
 
+<<<<<<< HEAD
+=======
 from dataset.dataloaders import IterLoader
 
+>>>>>>> 64e9525da402d41dc9898a0608d248a0d5ec5f8b
 from pyramid_dit import (
     MultiscaleCausalDiTForImageGeneration,
     JointTransformerBlock,

@@ -4,6 +4,8 @@
 .DS_Store
 .idea/*
 .vscode/*
+LFM/.vscode
+LFM/.vscode/*
 llava/
 _vis_cached/
 _auto_*
@@ -43,5 +45,10 @@ Pyramid-Flow/results/*
 Pyramid-Flow/wandb/*
 Pyramid-Flow/wandb
 
-LFM/
-LFM
+LFM/saved_info
+LFM/__pycache__/
+LFM/*.jpg
+LFM/wandb
+LFM/*.pb
+LFM/data
+LFM/generated_samples
