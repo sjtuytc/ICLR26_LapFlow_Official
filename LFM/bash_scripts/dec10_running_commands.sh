@@ -17,15 +17,6 @@ CUDA_VISIBLE_DEVICES=1 python train_flow_latent.py --exp debug --dataset imagDen
     --save_content --save_content_every 10 \
     --use_grad_checkpointing
 
-# train ours on Cifar-10
-CUDA_VISIBLE_DEVICES=0 python dec11_train_laplacian_flow.py --exp B9_dec19_cifar10 \
-    --dataset cifar10 --datadir ./data/cifar10/ \
-    --batch_size 160 --num_epoch 500 \
-    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
-    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type MultiScaleDiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
-    --save_content --save_content_every 10 --image_space
-
 # train ours on Imagenet_256, 6 GPUs todo: check bs and num_epoch here
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12124 dec11_train_laplacian_flow.py --exp dec14_ours_w_procedurelly_training \
     --dataset imagenet_256 --datadir ./data/imagenet-10/ \
@@ -45,6 +36,24 @@ CUDA_VISIBLE_DEVICES=3,4,5,6,7 accelerate launch --multi_gpu --num_processes 5 -
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type MultiScaleDiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
     --save_content --save_content_every 30
+
+# [Train][Ours][Cifar-10]
+CUDA_VISIBLE_DEVICES=0 python dec11_train_laplacian_flow.py --exp B9_dec19_cifar10 \
+    --dataset cifar10 --datadir ./data/cifar10/ \
+    --batch_size 160 --num_epoch 500 \
+    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type MultiScaleDiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --save_content --save_content_every 10 --image_space
+
+CUDA_VISIBLE_DEVICES=1 python dec11_train_laplacian_flow.py --exp B11p_dec19_cifar10 \
+    --dataset cifar10 --datadir ./data/cifar10/ \
+    --batch_size 64 --num_epoch 500 \
+    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type MultiScaleDiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --save_content --save_content_every 10 --image_space
+
 
 ############################################################################################################
 # Testing commands summary

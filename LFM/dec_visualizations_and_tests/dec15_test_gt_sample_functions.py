@@ -166,6 +166,7 @@ def center_crop_arr(pil_image, image_size):
     return Image.fromarray(arr[crop_y : crop_y + image_size, crop_x : crop_x + image_size])
 
 
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("flow-matching parameters")
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
@@ -198,6 +199,7 @@ if __name__ == "__main__":
     image = image.resize((256, 256))
     image.save("./resized_input_image.png")
     print("Resized image saved to ./resized_input_image.png")
+    initial_image_loaded = Image.open("./resized_input_image.png")
     transform = transforms.Compose(
         [
             transforms.ToTensor(),
@@ -205,23 +207,42 @@ if __name__ == "__main__":
         ]
     )
     image_tensor = transform(image).unsqueeze(0).to(device=device, dtype=dtype)
-
+    to_range_0_1 = lambda x: (x + 1.0) / 2.0
     first_stage_model = AutoencoderKL.from_pretrained("stabilityai/sd-vae-ft-mse").to(device=device, dtype=dtype)
     first_stage_model = first_stage_model.eval()
     first_stage_model.train = False
     for param in first_stage_model.parameters():
         param.requires_grad = False
 
+    def decode_and_return_img(latent, clap_to_0_1=True):
+        res_image = first_stage_model.decode(latent / scale_factor).sample
+        if clap_to_0_1:
+            res_image = torch.clamp(to_range_0_1(res_image), 0, 1)
+        return res_image
+    
+    def l2(x, y):
+        assert x.max() < 5.1 and y.max() < 5.1, "Input images must be in the range [-1, 1]."
+        assert x.min() < 0 and y.min() < 0, "Input images must be in the range [-1, 1]."
+        x, y = torch.clamp(to_range_0_1(x), 0, 1), torch.clamp(to_range_0_1(y), 0, 1)  # transfer into 0, 1
+        diff_matrix = x.to(device) - y.to(device)
+        norm = torch.linalg.vector_norm(diff_matrix, ord=2)
+        norm_per_pixel = norm / diff_matrix.numel()
+        return norm, norm_per_pixel
+
     x_1 = first_stage_model.encode(image_tensor).latent_dist.sample().mul_(scale_factor)
+    direct_decode_original_image = decode_and_return_img(x_1, clap_to_0_1=False)
+    direct_compare_l2_norm, direct_compare_l2_norm_per_pixel = l2(image_tensor, direct_decode_original_image)
+    print(f"L2 norm caused by VAE encoding and decoding: {direct_compare_l2_norm.item()}; per pixel: {direct_compare_l2_norm_per_pixel.item()}.")
     x_0 = torch.rand_like(x_1).to(device=device, dtype=dtype)
     x_0_all_scales, x_1_all_scales = generate_laplacian_pyramid(x_0), generate_laplacian_pyramid(x_1)
     res_image = sample_from_laplacian_model_gt(x_0_all_scales, x_1_all_scales, args, True)
-    res_image = first_stage_model.decode(res_image / scale_factor).sample
-    to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    res_image = torch.clamp(to_range_0_1(res_image), 0, 1)
+    res_image = decode_and_return_img(res_image, clap_to_0_1=True)
     torchvision.utils.save_image(res_image, "./reconstructed_image.png")
     reconstructed_image = Image.open("./reconstructed_image.png")
-    initial_image_loaded = Image.open("./resized_input_image.png")
-    l2_norm = torch.norm(transform(reconstructed_image) - transform(initial_image_loaded), p=2)
-    print(f"L2 norm of the difference: {l2_norm.item() / 255}")
+    recon_norm, recon_norm_per_pixel = l2(transform(reconstructed_image), transform(initial_image_loaded))
+    print(f"L2 norm of [original - reconstructed] in original image space: {recon_norm.item()}; per pixel: {recon_norm_per_pixel.item()}.")
+    reconstructed_image_tensor = transform(reconstructed_image).unsqueeze(0).to(device=device, dtype=dtype)
+    reconstructed_latent = first_stage_model.encode(reconstructed_image_tensor).latent_dist.sample().mul_(scale_factor)
+    recon_norm_latent, recon_norm_latent_per_pixel = l2(x_1, reconstructed_latent)
+    print(f"L2 norm of [original - reconstructed] in latent space: {recon_norm_latent.item()}; per pixel: {recon_norm_latent_per_pixel.item()}.")
     print("Done")

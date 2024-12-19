@@ -231,7 +231,7 @@ def train(args):
             else:
                 x_1 = first_stage_model.encode(x_1).latent_dist.sample().mul_(args.scale_factor)
 
-            if accelerator.is_main_process and iteration == 0:  # save image and checkpoint
+            if accelerator.is_main_process and iteration == 0:  # save image and checkpoint at the beginning of each epoch
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
@@ -272,10 +272,9 @@ def train(args):
                         }
                         torch.save(content, os.path.join(exp_path, "content.pth"))
 
-                if epoch % args.save_ckpt_every == 0:
-                    if args.use_ema:
+                if epoch % args.save_ckpt_every == 1:
+                    if args.use_ema: # todo: check this might be wrong
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
                     torch.save(
                         model.state_dict(),
                         os.path.join(exp_path, "model_{}.pth".format(epoch)),
@@ -293,6 +292,8 @@ def train(args):
                     t = TIME_SEG_T2 + t * (TIME_SEG_T1 - TIME_SEG_T2)
                 else:
                     t = TIME_SEG_T1 + t * (1 - TIME_SEG_T1)
+            else:
+                phase_selector = 2
             
             t = t.view(-1, 1, 1, 1)
             x_0 = torch.randn_like(x_1)
@@ -314,7 +315,8 @@ def train(args):
             report_dict = {"loss": get_running_mean(report_dict, "loss", loss.item()), "epoch": epoch}
             report_dict[f"loss_phase_{phase_selector}"] = get_running_mean(report_dict, f"loss_phase_{phase_selector}", loss.item())
             for i, loss in enumerate(loss_all_scales):
-                report_dict[f"loss_scale_{i}"] = get_running_mean(report_dict, f"loss_{i}", loss.item())
+                cur_loss = loss.item() * getattr(args, f"loss_{i}_balance_factor")
+                report_dict[f"loss_scale_{i}"] = get_running_mean(report_dict, f"loss_{i}", cur_loss)
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             global_step += 1
