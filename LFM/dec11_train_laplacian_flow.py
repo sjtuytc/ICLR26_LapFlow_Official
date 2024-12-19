@@ -163,15 +163,12 @@ def train(args):
 
     accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
     accelerator.print("FM size: {:.3f}MB".format(get_weight(model)))
-
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
-
-    if args.use_ema:
-        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
-
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
     random_generator = torch.Generator(device=device)
     data_loader, model, optimizer, scheduler = accelerator.prepare(data_loader, model, optimizer, scheduler)
+    if args.use_ema:
+        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
 
     exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
@@ -219,6 +216,7 @@ def train(args):
     use_label = True  # only support use label for now
     is_latent_data = True if "latent" in args.dataset else False
     log_steps = 0
+    steps_per_sec = -1
     report_dict = {}
     start_time = time()
     for epoch in range(init_epoch, args.num_epoch + 1):
@@ -325,7 +323,11 @@ def train(args):
                 if accelerator.is_main_process:
                     # Measure training speed:
                     end_time = time()
-                    steps_per_sec = log_steps / (end_time - start_time)
+                    steps_per_sec_cur = log_steps / (end_time - start_time)
+                    if steps_per_sec < 0:
+                        steps_per_sec = steps_per_sec_cur
+                    else:  # compute running mean
+                        steps_per_sec = steps_per_sec_cur * 0.01 + steps_per_sec * 0.99
                     accelerator.print(
                         "epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
                             epoch, iteration, loss.item(), steps_per_sec
@@ -421,7 +423,7 @@ if __name__ == "__main__":
     parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
     parser.add_argument("--loss_0_balance_factor", type=float, default=1.0, help="balance factor for loss 0")
     parser.add_argument("--loss_1_balance_factor", type=float, default=0.5, help="balance factor for loss 1")
-    parser.add_argument("--loss_2_balance_factor", type=float, default=0.5, help="balance factor for loss 2")
+    parser.add_argument("--loss_2_balance_factor", type=float, default=0.1, help="balance factor for loss 2")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
     parser.add_argument("--no_procedually_training", action="store_true", default=False)
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
