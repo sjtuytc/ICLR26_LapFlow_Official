@@ -10,10 +10,10 @@ import os
 import shutil
 from functools import partial
 from time import time
-
+import datetime
 import torch
 from omegaconf import OmegaConf
-
+import wandb
 import torch.nn.functional as F
 import torch.optim as optim
 import torchvision
@@ -58,7 +58,11 @@ def train(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup accelerator:
-    accelerator = Accelerator()
+    additional_kwargs = {}
+    if not args.close_wandb:
+        accelerator = Accelerator(log_with="wandb", **additional_kwargs)
+    else:
+        accelerator = Accelerator(**additional_kwargs)
     device = accelerator.device
     dtype = torch.float32
     set_seed(args.seed + accelerator.process_index)
@@ -106,6 +110,11 @@ def train(args):
             os.makedirs(exp_path)
             config_dict = vars(args)
             OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
+        if not args.close_wandb:
+            date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
+            experiment_name = date_string + "_" + args.exp
+            init_kwargs = {"wandb": {"name": experiment_name}}
+            accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
 
     if args.resume or os.path.exists(os.path.join(exp_path, "content.pth")):
@@ -135,16 +144,19 @@ def train(args):
     else:
         global_step, epoch, init_epoch = 0, 0, 0
 
-    use_label = True if "imagenet" in args.dataset else False
+    use_label = True # only support use label for now
     is_latent_data = True if "latent" in args.dataset else False
     log_steps = 0
+    report_dict = {}
     start_time = time()
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
             x_0 = x.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
             model.zero_grad()
-            if is_latent_data:
+            if args.image_space:
+                z_0 = x_0
+            elif is_latent_data:
                 z_0 = x_0 * args.scale_factor
             else:
                 z_0 = first_stage_model.encode(x_0).latent_dist.sample().mul_(args.scale_factor)
@@ -159,6 +171,8 @@ def train(args):
             v = model(t.squeeze(), z_t, y)
             loss = F.mse_loss(v, u)
             accelerator.backward(loss)
+            report_dict = {"loss": get_running_mean(report_dict, "loss", loss.item()), "epoch": epoch}
+            accelerator.log(report_dict, step=global_step)
             optimizer.step()
             global_step += 1
             log_steps += 1
@@ -182,20 +196,30 @@ def train(args):
         if accelerator.is_main_process:
             if epoch % args.plot_every == 0:
                 with torch.no_grad():
-                    rand = torch.randn_like(z_0)[:4]
+                    torch.manual_seed(0)
+                    sample_num = 8
+                    rand = torch.randn_like(z_0)[:sample_num]
                     if y is not None:
-                        y = y[:4]
-                    sample_model = partial(model, y=y)
+                        class_sample = y[:sample_num]
+                    else:
+                        class_sample = None
+                    sample_model = partial(model, y=class_sample)
                     # sample_func = lambda t, x: model(t, x, y=y)
                     fake_sample = sample_from_model(sample_model, rand)[-1]
-                    fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+                    if args.image_space:
+                        fake_image = fake_sample
+                    else:
+                        fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+                wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
+                wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
+                image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                 torchvision.utils.save_image(
                     fake_image,
-                    os.path.join(exp_path, "image_epoch_{}.png".format(epoch)),
+                    image_save_path,
                     normalize=True,
                     value_range=(-1, 1),
                 )
-                accelerator.print("Finish sampling")
+                accelerator.print(f"Saved image at path {image_save_path}.")
 
             if args.save_content:
                 if epoch % args.save_content_every == 0:
@@ -332,6 +356,8 @@ if __name__ == "__main__":
     parser.add_argument("--ema_decay", type=float, default=0.9999, help="decay rate for EMA")
 
     parser.add_argument("--save_content", action="store_true", default=False)
+    parser.add_argument("--close_wandb", action="store_true", default=False)
+    parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument(
         "--save_content_every",
         type=int,

@@ -157,7 +157,7 @@ def sample_and_test(rank, gpu, args):
     # )
 
     print("Finish loading model")
-    # # loading weights from ddp in single gpu  # TODO: check if this is necessary
+    # loading weights from ddp in single gpu
     for key in list(ckpt.keys()):
         if key.startswith("module."):
             ckpt[key[7:]] = ckpt.pop(key)

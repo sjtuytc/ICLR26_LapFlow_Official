@@ -1,5 +1,7 @@
-CUDA_VISIBLE_DEVICES=1 bash bash_scripts/run_test.sh test_args/imnet_dit.txt
-# train baseline
+CUDA_VISIBLE_DEVICES=7 bash bash_scripts/run_test.sh test_args/imnet_dit.txt
+CUDA_VISIBLE_DEVICES=2,3,4,6,7 bash bash_scripts/run_test.sh test_args/celeb256_dit.txt
+
+# [train][baseline][Imagenet][6GPUs]
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12452 train_flow_latent.py --exp imnet_f8_ditb2 \
     --dataset imagenet_256 --datadir ./data/imagenet-10/ \
     --batch_size 160 --num_epoch 1000 --label_dim 1000 \
@@ -9,6 +11,15 @@ CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6
     --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 \
     --save_content --save_content_every 10 \
     --use_grad_checkpointing
+
+# [train][baseline][cifar10][1GPU]
+CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifar10 \
+    --dataset cifar10 --datadir ./data/cifar10/ \
+    --batch_size 160 --num_epoch 500 \
+    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --save_content --save_content_every 10 --image_space
 
 CUDA_VISIBLE_DEVICES=1 python train_flow_latent.py --exp debug --dataset imagDenet_256 --datadir ./data/imagenet-10/ --batch_size 160 --num_epoch 1000 --label_dim 1000 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
@@ -48,7 +59,7 @@ CUDA_VISIBLE_DEVICES=0 python dec11_train_laplacian_flow.py --exp B9_dec19_cifar
 
 CUDA_VISIBLE_DEVICES=1 python dec11_train_laplacian_flow.py --exp B11p_dec19_cifar10 \
     --dataset cifar10 --datadir ./data/cifar10/ \
-    --batch_size 64 --num_epoch 500 \
+    --batch_size 160 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type MultiScaleDiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
@@ -58,15 +69,33 @@ CUDA_VISIBLE_DEVICES=1 python dec11_train_laplacian_flow.py --exp B11p_dec19_cif
 ############################################################################################################
 # Testing commands summary
 ############################################################################################################
-
-# test baseline
-python test_flow_latent.py --exp imnet_f8_ditb2 \
-        --dataset imagenet_256 --batch_size 100 --epoch_id 875 \
-        --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+# [test][baseline][cifar10]
+CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp B12_dec19_baseline_cifar10 \
+        --dataset cifar10 --batch_size 100 --epoch_id 875 \
+        --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 \
         --nf 256 --num_res_blocks 2 \
         --master_port 12004 --num_process_per_node 1 \
         --method dopri5 --num_steps 0 \
-        --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500
+        --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space
+
+
+# [test][baseline][imagenet-full][multi-gpu]
+CUDA_VISIBLE_DEVICES=2,3,4,6,7 python test_flow_latent.py --exp imnet_f8_ditb2 \
+        --dataset imagenet_256 --batch_size 100 --epoch_id 875 \
+        --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+        --nf 256 --num_res_blocks 2 \
+        --master_port 12421 \
+        --method dopri5 --num_steps 0 \
+        --model_type DiT-B/2 --num_classes 1001 --label_dropout 0. --compute_fid --num_process_per_node 5 --cfg_scale 1.5 --real_img_dir ./pytorch_fid/imagenet_stat.npy
+
+# [test][baseline][imagenet-full][single-gpu]
+CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp imnet_f8_ditb2 \
+        --dataset imagenet_256 --batch_size 100 --epoch_id 875 \
+        --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+        --nf 256 --num_res_blocks 2 \
+        --master_port 12005 \
+        --method dopri5 --num_steps 0 \
+        --model_type DiT-B/2 --num_classes 1001 --label_dropout 0. --compute_fid --num_process_per_node 1 --cfg_scale 1.5 --real_img_dir ./pytorch_fid/imagenet_stat.npy
 
 # test ours on imagenet-10
 CUDA_VISIBLE_DEVICES=1 python dec12_test_laplacian_flow.py --exp dec14_ours_w_procedurelly_training \
@@ -78,7 +107,7 @@ CUDA_VISIBLE_DEVICES=1 python dec12_test_laplacian_flow.py --exp dec14_ours_w_pr
         --model_type MultiScaleDiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500
 
 # test ours on cifar-10
-CUDA_VISIBLE_DEVICES=1 python dec12_test_laplacian_flow.py --exp B7_dec16_cifar10 \
+CUDA_VISIBLE_DEVICES=1 python dec12_test_laplacian_flow.py --exp B9_dec19_cifar10 \
         --dataset cifar10 --batch_size 100 --epoch_id 3800 \
         --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 \
         --nf 256 --num_res_blocks 2 \

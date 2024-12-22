@@ -131,19 +131,20 @@ def sample_and_test(rank, gpu, args):
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
 
     # load content model
-    ckpt = torch.load(
-        "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp, args.epoch_id),
-        map_location=device,
-    )['model_dict']
     # ckpt = torch.load(
-    #     "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
+    #     "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp, args.epoch_id),
     #     map_location=device,
-    # )
+    # )['model_dict']
+    ckpt = torch.load(
+        "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
+        map_location=device,
+    )   # use this to load pretrained official released ckpt
 
     print("Finish loading model")
-    # loading weights from ddp in single gpu
+    # loading weights from ddp in single gpu             
     for key in list(ckpt.keys()):
-        ckpt[key[7:]] = ckpt.pop(key)
+        if key.startswith("module."):
+            ckpt[key[7:]] = ckpt.pop(key)
     model.load_state_dict(ckpt, strict=True)
     model.eval()
 
@@ -164,7 +165,7 @@ def sample_and_test(rank, gpu, args):
     generator = get_generator(args.generator, args.n_sample, seed)
 
     def run_sampling(num_samples, generator, cls_index=None):
-        x = generator.randn(num_samples, 4, args.image_size // 8, args.image_size // 8).to(device)
+        x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
         if args.num_classes in [None, 1]:
             model_kwargs = {}
         else:
@@ -178,7 +179,7 @@ def sample_and_test(rank, gpu, args):
             if args.cfg_scale > 1.0:
                 x = torch.cat([x, x], 0)
                 y_null = (
-                    torch.tensor([args.num_classes] * num_samples, device=device)
+                    torch.tensor([args.num_classes - 1] * num_samples, device=device)
                     if "DiT" in args.model_type
                     else torch.zeros_like(y)
                 )
@@ -195,7 +196,10 @@ def sample_and_test(rank, gpu, args):
         if args.cfg_scale > 1.0:
             fake_sample, _ = fake_sample.chunk(2, dim=0)  # Remove null class samples
 
-        fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+        if args.image_space:
+            fake_image = fake_sample
+        else:
+            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         return fake_image
 
     if args.compute_nfe:
@@ -281,6 +285,7 @@ def sample_and_test(rank, gpu, args):
         if rank == 0:
             paths = [save_dir, real_img_dir]
             kwargs = {"batch_size": 200, "device": device, "dims": 2048}
+            print("Calculating FID ...")
             fid = calculate_fid_given_paths(paths=paths, **kwargs)
             print("FID = {}".format(fid))
             with open(args.output_log, "a") as f:
@@ -367,12 +372,8 @@ if __name__ == "__main__":
 
     #######################################
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
-    parser.add_argument(
-        "--real_img_dir",
-        default="./pytorch_fid/cifar10_train_stat.npy",
-        help="directory to real images for FID computation",
-    )
-    parser.add_argument("--dataset", default="cifar10", help="name of dataset")
+    parser.add_argument("--real_img_dir", help="directory to real images for FID computation")
+    parser.add_argument("--dataset", help="name of dataset")
     parser.add_argument("--num_steps", type=int, default=40)
     parser.add_argument("--batch_size", type=int, default=200, help="sample generating batch size")
 
@@ -401,6 +402,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
     parser.add_argument("--perturb", action="store_true", default=False)
+    parser.add_argument("--image_space", action="store_true", default=False)
 
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")

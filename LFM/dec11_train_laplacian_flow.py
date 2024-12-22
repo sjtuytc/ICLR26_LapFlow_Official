@@ -248,7 +248,7 @@ def train(args):
                             generated_image = generated_latent
                         else:
                             generated_image = first_stage_model.decode(generated_latent / args.scale_factor).sample
-                    wandb_tracker = accelerator.get_tracker("wandb")
+                    wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
                     wandb_tracker.log({"samples": wandb.Image(generated_image)}, step=global_step)
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     torchvision.utils.save_image(
