@@ -146,6 +146,7 @@ class MultiScaleDiT(nn.Module):
         num_classes=1000,
         learn_sigma=False,
         use_mask=True,
+        use_moe=True
     ):
         super().__init__()
         self.input_size = input_size
@@ -155,6 +156,7 @@ class MultiScaleDiT(nn.Module):
         self.patch_size = patch_size
         self.num_heads = num_heads
         self.use_mask = use_mask
+        self.use_moe = use_moe
 
         # multi-scale settings
         self.L = sum([ele**2 for ele in self.input_size])
@@ -170,9 +172,21 @@ class MultiScaleDiT(nn.Module):
             for num_patch in num_patches
         ])
 
-        self.blocks = nn.ModuleList([
-            MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=use_mask) for _ in range(depth)
-        ])
+        if self.use_moe:
+            assert len(self.input_size) == 3, "we support 3 scales now"
+            self.blocks_0 = nn.ModuleList([
+                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=False) for _ in range(depth)
+            ])
+            self.blocks_1 = nn.ModuleList([
+                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=False) for _ in range(depth)
+            ])
+            self.blocks_2 = nn.ModuleList([
+                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=False) for _ in range(depth)
+            ])
+        else:
+            self.blocks = nn.ModuleList([
+                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=use_mask) for _ in range(depth)
+            ])
         self.final_layer = FinalLayer(hidden_size, patch_size, self.out_channels)
         self.initialize_weights()
         self.dtype = next(self.parameters()).dtype 
@@ -206,9 +220,14 @@ class MultiScaleDiT(nn.Module):
         nn.init.normal_(self.t_embedder.mlp[2].weight, std=0.02)
 
         # Zero-out adaLN modulation layers in DiT blocks:
-        for block in self.blocks:
-            nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
-            nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
+        if self.use_moe:
+            for block in self.blocks_0 + self.blocks_1 + self.blocks_2:
+                nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
+                nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
+        else:
+            for block in self.blocks:
+                nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
+                nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
 
         # Zero-out output layers:
         nn.init.constant_(self.final_layer.adaLN_modulation[-1].weight, 0)
@@ -246,20 +265,28 @@ class MultiScaleDiT(nn.Module):
         t = self.t_embedder(t)                   # (N, D)
         y = self.y_embedder(y, self.training)    # (N, D)
         c = t + y                                # (N, D)
-        x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
-        for block in self.blocks:
-            x = block(x, c)                      # (N, T_sum, D)
-        # parse into list, TODO: vectorize this
-        res_list = []
-        last_T = 0
-        for i, one_output in enumerate(output_list):
-            current_T = one_output.shape[1]
-            res_list.append(x[:, last_T:last_T + current_T, :])
-            last_T += current_T
-        for i, one_output in enumerate(output_list):
-            res_list[i] = self.final_layer(res_list[i], c)  # (N, T, patch_size ** 2 * out_channels)
-            res_list[i] = self.unpatchify(res_list[i])      # (N, out_channels, H, W)
-        # return all the patches
+        if self.use_moe:
+            res_list = []
+            for idx, x in enumerate(output_list):
+                for block in getattr(self, f'blocks_{idx}'):
+                    x = block(x, c)
+                x = self.final_layer(x, c)
+                x = self.unpatchify(x)
+                res_list.append(x)
+        else:
+            x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
+            for block in self.blocks:
+                x = block(x, c)                      # (N, T_sum, D)
+            # parse into list, TODO: vectorize this
+            res_list = []
+            last_T = 0
+            for i, one_output in enumerate(output_list):
+                current_T = one_output.shape[1]
+                res_list.append(x[:, last_T:last_T + current_T, :])
+                last_T += current_T
+            for i, one_output in enumerate(output_list):
+                res_list[i] = self.final_layer(res_list[i], c)  # (N, T, patch_size ** 2 * out_channels)
+                res_list[i] = self.unpatchify(res_list[i])      # (N, out_channels, H, W)
         return tuple(res_list)
 
     def forward_with_cfg(self, t, x_list, y, cfg_scale):
@@ -273,7 +300,8 @@ class MultiScaleDiT(nn.Module):
             half = x[: len(x) // 2]
             combined = torch.cat([half, half], dim=0)
             combined_list.append(combined)
-        model_out_list = self.forward(combined_list, t, y)
+        model_out_list = self.forward(t, combined_list, y)
+        model_out_list = list(model_out_list)
         # For exact reproducibility reasons, we apply classifier-free guidance on only
         # three channels by default. The standard approach to cfg applies it to all channels.
         # This can be done by uncommenting the following line and commenting-out the line following that.

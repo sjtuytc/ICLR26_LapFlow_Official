@@ -195,7 +195,7 @@ def sample_and_test(rank, gpu, args):
             if args.cfg_scale > 1.0:
                 x = torch.cat([x, x], 0)
                 y_null = (
-                    torch.tensor([args.num_classes] * num_samples, device=device)
+                    torch.tensor([args.num_classes - 1] * num_samples, device=device)
                     if "DiT" in args.model_type
                     else torch.zeros_like(y)
                 )

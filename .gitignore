@@ -52,3 +52,7 @@ LFM/wandb
 LFM/*.pb
 LFM/data
 LFM/generated_samples
+
+LSGM/
+LSGM/*
+NVAE
