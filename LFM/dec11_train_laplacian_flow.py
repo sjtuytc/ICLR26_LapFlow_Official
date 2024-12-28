@@ -33,6 +33,7 @@ torch.backends.cudnn.allow_tf32 = True
 LAPLACIAN_SCALING_FACTOR = 2 # won't change the scaling factor
 TIME_SEG_T1 = 0.67
 TIME_SEG_T2 = 0.33
+SEPARATED_TARGETS = False
 
 
 def down(x):
@@ -243,7 +244,7 @@ def train(args):
                             class_sample = None
                         rand_pyramid = generate_laplacian_pyramid(rand)
                         sample_model = partial(model, y=class_sample)
-                        generated_latent = sample_from_laplacian_model(sample_model, rand_pyramid, separated_targets=True)
+                        generated_latent = sample_from_laplacian_model(sample_model, rand_pyramid, separated_targets=SEPARATED_TARGETS)
                         if args.image_space:
                             generated_image = generated_latent
                         else:
@@ -302,7 +303,7 @@ def train(args):
             # 0 is real noise, 1 is real data
             z_t_all_scales, u_all_scales = add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, 
                                                              procedually_training=procedually_training,
-                                                             separated_targets=True, phase_selector=phase_selector)
+                                                             separated_targets=SEPARATED_TARGETS, phase_selector=phase_selector)
             # estimate velocity
             v_list = model(t.squeeze(), z_t_all_scales, y)
             loss_all_scales, loss = [], 0

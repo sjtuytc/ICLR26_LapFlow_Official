@@ -1,7 +1,18 @@
 CUDA_VISIBLE_DEVICES=7 bash bash_scripts/run_test.sh test_args/imnet_dit.txt
 CUDA_VISIBLE_DEVICES=2,3,4,6,7 bash bash_scripts/run_test.sh test_args/celeb256_dit.txt
 
-# [train][baseline][Imagenet][6GPUs]
+# [train][Flow Matching][ImagenetFull][4GPUs]
+CUDA_VISIBLE_DEVICES=4,5,6,7 accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
+    --dataset imagenet_256 --datadir ./data/imagenet/train \
+    --batch_size 160 --num_epoch 1000 --label_dim 1000 \
+    --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 1000 --label_dropout 0.1 \
+    --save_content --save_content_every 100 \
+    --use_grad_checkpointing
+
+# [train][Flow Matching][Imagenet10][6GPUs]
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12452 train_flow_latent.py --exp imnet_f8_ditb2 \
     --dataset imagenet_256 --datadir ./data/imagenet-10/ \
     --batch_size 160 --num_epoch 1000 --label_dim 1000 \
@@ -12,7 +23,7 @@ CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6
     --save_content --save_content_every 10 \
     --use_grad_checkpointing
 
-# [train][baseline][cifar10][1GPU]
+# [train][Flow Matching][cifar10][1GPU]
 CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifar10 \
     --dataset cifar10 --datadir ./data/cifar10/ \
     --batch_size 160 --num_epoch 500 \
@@ -21,12 +32,14 @@ CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifa
     --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
     --save_content --save_content_every 10 --image_space
 
-CUDA_VISIBLE_DEVICES=1 python train_flow_latent.py --exp debug --dataset imagDenet_256 --datadir ./data/imagenet-10/ --batch_size 160 --num_epoch 1000 --label_dim 1000 \
-    --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+# [train][Pyramid Flow][Cifar10][1GPU]
+CUDA_VISIBLE_DEVICES=2 python dec25_train_pyramid_flow.py --exp B16v5_dec27_edify_image \
+    --dataset cifar10 --datadir ./data/cifar10/ \
+    --batch_size 160 --num_epoch 500 \
+    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 \
-    --save_content --save_content_every 10 \
-    --use_grad_checkpointing
+    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --save_content --save_content_every 10 --image_space --plot_every 1
 
 # train ours on Imagenet_256, 6 GPUs todo: check bs and num_epoch here
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12124 dec11_train_laplacian_flow.py --exp dec14_ours_w_procedurelly_training \
@@ -59,7 +72,7 @@ CUDA_VISIBLE_DEVICES=3,4,5,6,7 accelerate launch --multi_gpu --num_processes 5 -
     --save_content --save_content_every 30 --loss_0_balance_factor 0.2 --loss_1_balance_factor 0.3 --loss_2_balance_factor 0.5
 
 # [Train][Ours][Cifar-10]
-CUDA_VISIBLE_DEVICES=2 python dec11_train_laplacian_flow.py --exp B14f_dec24_cifar10 \
+CUDA_VISIBLE_DEVICES=2 python dec11_train_laplacian_flow.py --exp B15_dec25_cifar10 \
     --dataset cifar10 --datadir ./data/cifar10/ \
     --batch_size 160 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
