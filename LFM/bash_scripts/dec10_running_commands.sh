@@ -33,7 +33,7 @@ CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifa
     --save_content --save_content_every 10 --image_space
 
 # [train][Pyramid Flow][Cifar10][1GPU]
-CUDA_VISIBLE_DEVICES=2 python dec25_train_pyramid_flow.py --exp B16v5_dec27_edify_image \
+CUDA_VISIBLE_DEVICES=2 python dec25_train_pyramid_flow.py --exp B16v6_dec27_edify_image_add_scalefactor \
     --dataset cifar10 --datadir ./data/cifar10/ \
     --batch_size 160 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \

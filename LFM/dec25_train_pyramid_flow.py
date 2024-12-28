@@ -62,7 +62,8 @@ def edify_image_sample_from_model(model, noise_gaussian_stage_2, class_sample):
     denoised_scale_0 = odeint(model_stage_0, noise_gaussian_stage_0, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_0.func.parameters())
     assert len(denoised_scale_0) == 3, "should have 4 outputs"
     noise_gaussian_scale_0_t_large, noise_gaussian_scale_0_final = denoised_scale_0[1], denoised_scale_0[-1]
-    return_images.append(up(up(noise_gaussian_scale_0_final)))  # this should be clean lowest scale images
+    noise_gaussian_scale_0_final_full_scale = up(up(noise_gaussian_scale_0_final))
+    return_images.append(noise_gaussian_scale_0_final_full_scale)  # this should be clean lowest scale images
     # generating the middle scale
     noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_stage_2), device=noise_gaussian_stage_2.device)
     renoise_part_before_scale = noise_gaussian_scale_1 - up(down(noise_gaussian_scale_1))
@@ -71,7 +72,8 @@ def edify_image_sample_from_model(model, noise_gaussian_stage_2, class_sample):
     denoised_scale_1 = odeint(model_stage_1, noise_stage_1, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_0.func.parameters())
     assert len(denoised_scale_1) == 3, "should have 3 outputs"
     noise_gaussian_scale_1_t_small, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
-    return_images.append(up(noise_gaussian_scale_1_final))
+    noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
+    return_images.append(noise_gaussian_scale_1_final_full_scale)
     renoise_part_before_scale = noise_gaussian_stage_2 - up(down(noise_gaussian_stage_2))
     noise_stage_2 = up(noise_gaussian_scale_1_t_small) + TIME_SEG_SMALL * 2 * renoise_part_before_scale  # eq 8 of EdifyImage
     current_t = torch.tensor([TIME_SEG_SMALL, 0.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
@@ -89,11 +91,13 @@ def generate_xt_and_u(z_0, t, scale_selector):
     if scale_selector == 0:
         z_0 = z_0_all_scales[0]
         z_1 = torch.randn_like(z_0)  # this is just a very standard Gaussian noise
+        dz0_dt = 0
     elif scale_selector == 1:
         attenuation_scale_1 = attenuation_scale_1_k * t + attenuation_b
         assert attenuation_scale_1.min() >= 0 and attenuation_scale_1.max() <= 1, "attenuation should be positive and less than 1"
         z_0 = up(z_0_all_scales[0]) + z_0_all_scales[1] * attenuation_scale_1
         z_1 = torch.randn_like(z_0) * 2  # we need to scale it because of the eq 7 of EdifyImage and renoising procedure
+        dz0_dt = z_0_all_scales[1] * attenuation_scale_1_k
     else:
         attenuation_scale_2 = attenuation_scale_2_k * t + attenuation_b
         assert attenuation_scale_2.min() >= 0 and attenuation_scale_2.max() <= 1, "attenuation should be positive and less than 1"
@@ -101,8 +105,9 @@ def generate_xt_and_u(z_0, t, scale_selector):
         assert attenuation_scale_1.min() >= 0 and attenuation_scale_1.max() <= 1, "attenuation should be positive and less than 1"
         z_0 = up(up(z_0_all_scales[0])) + up(z_0_all_scales[1]) * attenuation_scale_1 + z_0_all_scales[2] * attenuation_scale_2
         z_1 = torch.randn_like(z_0) * 4  # we need to scale it because of the eq 7 of EdifyImage and renoising procedure
+        dz0_dt = up(z_0_all_scales[1]) * attenuation_scale_1_k + z_0_all_scales[2] * attenuation_scale_2_k
     z_t = (1 - t) * z_0 + (1e-5 + (1 - 1e-5) * t) * z_1
-    u = (1 - 1e-5) * z_1 - z_0
+    u = (1 - 1e-5) * z_1 - z_0 + (1 - t) * dz0_dt
     return u, z_t
 
 # %%
@@ -209,7 +214,7 @@ def train(args):
             y = None if not use_label else y.to(device, non_blocking=True)
             model.zero_grad()
             if args.image_space:
-                z_0 = x_0
+                z_0 = x_0 / args.scale_factor  # scale up
             elif is_latent_data:
                 z_0 = x_0 * args.scale_factor
             else:
@@ -227,7 +232,7 @@ def train(args):
                             class_sample = None
                         fake_sample = edify_image_sample_from_model(model, rand, class_sample)
                         if args.image_space:
-                            fake_image = fake_sample
+                            fake_image = fake_sample * args.scale_factor
                         else:
                             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
                     wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
@@ -267,7 +272,7 @@ def train(args):
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
 
             # sample t
-            t = torch.rand((z_0.size(0),), dtype=dtype, device=device)
+            t = torch.rand((z_0.size(0),), dtype=dtype, device=device)  # in [0, 1]
             scale_selector = torch.randint(0, 3, size=(1,), generator=random_generator, device=device).item()
             if scale_selector == 0:  # smallest scale, scale 3 in our paper
                 t = t
