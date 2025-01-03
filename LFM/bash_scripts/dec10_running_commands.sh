@@ -32,14 +32,23 @@ CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifa
     --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
     --save_content --save_content_every 10 --image_space
 
-# [train][Pyramid Flow][Cifar10][1GPU]
-CUDA_VISIBLE_DEVICES=2 python dec25_train_pyramid_flow.py --exp B16v6_dec27_edify_image_add_scalefactor \
+# [train][Edify-Image-FM-DiT][Cifar10][1GPU]
+CUDA_VISIBLE_DEVICES=3 python dec25_train_edify_image_flow.py --exp B16v7_dec27_edify_image_switch_0_1 \
     --dataset cifar10 --datadir ./data/cifar10/ \
     --batch_size 160 --num_epoch 500 \
-    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
     --save_content --save_content_every 10 --image_space --plot_every 1
+
+# [train][Edify-Image-FM-UNet][Cifar10][1GPU], note model_type is not used
+CUDA_VISIBLE_DEVICES=2 python dec25_train_edify_image_flow.py --exp B17_dec30_unet \
+    --dataset cifar10 --datadir ./data/cifar10/ \
+    --batch_size 160 --num_epoch 500 \
+    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --save_content --save_content_every 10 --image_space --plot_every 1 --use_origin_adm
 
 # train ours on Imagenet_256, 6 GPUs todo: check bs and num_epoch here
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12124 dec11_train_laplacian_flow.py --exp dec14_ours_w_procedurelly_training \
@@ -83,7 +92,7 @@ CUDA_VISIBLE_DEVICES=2 python dec11_train_laplacian_flow.py --exp B15_dec25_cifa
 ############################################################################################################
 # Testing commands summary
 ############################################################################################################
-# [test][baseline][cifar10]
+# [test][baseline FM][cifar10]
 CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp B12_dec19_baseline_cifar10 \
         --dataset cifar10 --batch_size 100 --epoch_id 875 \
         --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 \
@@ -91,6 +100,24 @@ CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp B12_dec19_baseline_cifar
         --master_port 12004 --num_process_per_node 1 \
         --method dopri5 --num_steps 0 \
         --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space
+
+# [test][Edify-Image-FM-DiT][cifar10]
+CUDA_VISIBLE_DEVICES=3 python dec28_test_edify_image_flow.py --exp B16v7_dec27_edify_image_switch_0_1 \
+        --dataset cifar10 --batch_size 100 --epoch_id 875 \
+        --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 \
+        --nf 256 --num_res_blocks 2 \
+        --master_port 12004 --num_process_per_node 1 \
+        --method dopri5 --num_steps 0 \
+        --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space
+
+# [test][Edify-Image-FM-UNet][cifar10]
+CUDA_VISIBLE_DEVICES=3 python dec28_test_edify_image_flow.py --exp B17_dec30_unet \
+        --dataset cifar10 --batch_size 100 \
+        --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 \
+        --nf 256 --num_res_blocks 2 --ch_mult 1 2 3 4\
+        --master_port 12124 --num_process_per_node 1 \
+        --method dopri5 --num_steps 0 --use_origin_adm --attn_resolution 16 8 4 \
+        --model_type DiT-B/2 --num_classes 10 --label_dropout 0. --compute_fid --n_sample 500 --image_space
 
 # [test][baseline][imagenet-full][multi-gpu]
 CUDA_VISIBLE_DEVICES=2,3,4,6,7 python test_flow_latent.py --exp imnet_f8_ditb2 \
