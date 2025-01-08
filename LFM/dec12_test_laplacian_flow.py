@@ -157,7 +157,7 @@ def sample_and_test(rank, gpu, args):
     # )
 
     print("Finish loading model")
-    # # loading weights from ddp in single gpu  # TODO: check if this is necessary
+    # loading weights from ddp in single gpu
     for key in list(ckpt.keys()):
         if key.startswith("module."):
             ckpt[key[7:]] = ckpt.pop(key)
@@ -195,7 +195,7 @@ def sample_and_test(rank, gpu, args):
             if args.cfg_scale > 1.0:
                 x = torch.cat([x, x], 0)
                 y_null = (
-                    torch.tensor([args.num_classes] * num_samples, device=device)
+                    torch.tensor([args.num_classes - 1] * num_samples, device=device)
                     if "DiT" in args.model_type
                     else torch.zeros_like(y)
                 )

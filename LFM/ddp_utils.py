@@ -22,8 +22,9 @@ def init_processes(rank, size, fn, args):
     gpu = args.local_rank
     dist.init_process_group(backend="nccl", init_method="env://", rank=rank, world_size=size)
     fn(rank, gpu, args)
-    dist.barrier()
-    cleanup()
+    if dist.is_initialized():
+        dist.barrier()
+        cleanup()
 
 
 def cleanup():

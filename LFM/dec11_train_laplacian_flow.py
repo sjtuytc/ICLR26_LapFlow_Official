@@ -24,7 +24,7 @@ from datasets_prep import get_dataset
 from EMA import EMA
 from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
-from train_flow_latent import copy_source, get_weight, sample_from_model
+from train_flow_latent import copy_source, get_weight, sample_from_model, get_running_mean
 from diffusers.models import AutoencoderKL
 
 # faster training
@@ -33,6 +33,7 @@ torch.backends.cudnn.allow_tf32 = True
 LAPLACIAN_SCALING_FACTOR = 2 # won't change the scaling factor
 TIME_SEG_T1 = 0.67
 TIME_SEG_T2 = 0.33
+SEPARATED_TARGETS = False
 
 
 def down(x):
@@ -163,15 +164,12 @@ def train(args):
 
     accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
     accelerator.print("FM size: {:.3f}MB".format(get_weight(model)))
-
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
-
-    if args.use_ema:
-        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
-
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
     random_generator = torch.Generator(device=device)
     data_loader, model, optimizer, scheduler = accelerator.prepare(data_loader, model, optimizer, scheduler)
+    if args.use_ema:
+        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
 
     exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
@@ -219,6 +217,8 @@ def train(args):
     use_label = True  # only support use label for now
     is_latent_data = True if "latent" in args.dataset else False
     log_steps = 0
+    steps_per_sec = -1
+    report_dict = {}
     start_time = time()
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x_from_loader, y) in enumerate(data_loader):
@@ -232,7 +232,7 @@ def train(args):
             else:
                 x_1 = first_stage_model.encode(x_1).latent_dist.sample().mul_(args.scale_factor)
 
-            if accelerator.is_main_process and iteration == 0:  # save image and checkpoint
+            if accelerator.is_main_process and iteration == 0:  # save image and checkpoint at the beginning of each epoch
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
@@ -244,12 +244,12 @@ def train(args):
                             class_sample = None
                         rand_pyramid = generate_laplacian_pyramid(rand)
                         sample_model = partial(model, y=class_sample)
-                        generated_latent = sample_from_laplacian_model(sample_model, rand_pyramid)
+                        generated_latent = sample_from_laplacian_model(sample_model, rand_pyramid, separated_targets=SEPARATED_TARGETS)
                         if args.image_space:
                             generated_image = generated_latent
                         else:
                             generated_image = first_stage_model.decode(generated_latent / args.scale_factor).sample
-                    wandb_tracker = accelerator.get_tracker("wandb")
+                    wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
                     wandb_tracker.log({"samples": wandb.Image(generated_image)}, step=global_step)
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     torchvision.utils.save_image(
@@ -273,10 +273,9 @@ def train(args):
                         }
                         torch.save(content, os.path.join(exp_path, "content.pth"))
 
-                if epoch % args.save_ckpt_every == 0:
-                    if args.use_ema:
+                if epoch % args.save_ckpt_every == 1:
+                    if args.use_ema: # todo: check this might be wrong
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
                     torch.save(
                         model.state_dict(),
                         os.path.join(exp_path, "model_{}.pth".format(epoch)),
@@ -294,6 +293,8 @@ def train(args):
                     t = TIME_SEG_T2 + t * (TIME_SEG_T1 - TIME_SEG_T2)
                 else:
                     t = TIME_SEG_T1 + t * (1 - TIME_SEG_T1)
+            else:
+                phase_selector = 2
             
             t = t.view(-1, 1, 1, 1)
             x_0 = torch.randn_like(x_1)
@@ -302,18 +303,21 @@ def train(args):
             # 0 is real noise, 1 is real data
             z_t_all_scales, u_all_scales = add_pyramid_noise(x_0_all_scales, x_1_all_scales, t, 
                                                              procedually_training=procedually_training,
-                                                             separated_targets=True, phase_selector=phase_selector)
+                                                             separated_targets=SEPARATED_TARGETS, phase_selector=phase_selector)
             # estimate velocity
             v_list = model(t.squeeze(), z_t_all_scales, y)
             loss_all_scales, loss = [], 0
-            for v, u in zip(v_list, u_all_scales):
+            for idx, v, u in zip([0, 1, 2], v_list, u_all_scales):
                 cur_loss = F.mse_loss(v, u)
                 loss_all_scales.append(cur_loss)
-                loss += cur_loss
+                cur_balance_factor = getattr(args, f"loss_{idx}_balance_factor")
+                loss += cur_loss * cur_balance_factor
             accelerator.backward(loss)
-            report_dict = {"loss": loss.item(), "epoch": epoch}
+            report_dict = {"loss": get_running_mean(report_dict, "loss", loss.item()), "epoch": epoch}
+            report_dict[f"loss_phase_{phase_selector}"] = get_running_mean(report_dict, f"loss_phase_{phase_selector}", loss.item())
             for i, loss in enumerate(loss_all_scales):
-                report_dict[f"loss_{i}"] = loss.item()
+                cur_loss = loss.item() * getattr(args, f"loss_{i}_balance_factor")
+                report_dict[f"loss_scale_{i}"] = get_running_mean(report_dict, f"loss_{i}", cur_loss)
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             global_step += 1
@@ -322,7 +326,11 @@ def train(args):
                 if accelerator.is_main_process:
                     # Measure training speed:
                     end_time = time()
-                    steps_per_sec = log_steps / (end_time - start_time)
+                    steps_per_sec_cur = log_steps / (end_time - start_time)
+                    if steps_per_sec < 0:
+                        steps_per_sec = steps_per_sec_cur
+                    else:  # compute running mean
+                        steps_per_sec = steps_per_sec_cur * 0.01 + steps_per_sec * 0.99
                     accelerator.print(
                         "epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
                             epoch, iteration, loss.item(), steps_per_sec
@@ -339,40 +347,19 @@ def train(args):
     accelerator.print("Training finished.")
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("ddgan parameters")
+    parser = argparse.ArgumentParser("flow matching parameters")
     parser.add_argument("--seed", type=int, default=1024, help="seed used for initialization")
     parser.add_argument("--resume", action="store_true", default=False)
     parser.add_argument("--model_ckpt", type=str, default=None, help="Model ckpt to init from")
-    parser.add_argument(
-        "--model_type",
-        type=str,
-        default="adm",
-        help="model_type",
-        choices=[
-            "adm",
-            "ncsn++",
-            "ddpm++",
-            "DiT-B/2",
-            "DiT-L/2",
-            "DiT-L/4",
-            "DiT-XL/2",
-            "MultiScaleDiT-B/2",
-            "MultiScaleDiT-L/2",
-            "MultiScaleDiT-L/4",
-            "MultiScaleDiT-XL/2",
-        ],
-    )
+    parser.add_argument("--model_type", type=str, default="adm", help="model_type", 
+                        choices=["adm", "ncsn++", "ddpm++", "DiT-B/2", "DiT-L/2", "DiT-L/4",
+                                 "DiT-XL/2", "MultiScaleDiT-B/2", "MultiScaleDiT-L/2",
+                                 "MultiScaleDiT-L/4", "MultiScaleDiT-XL/2"])
     parser.add_argument("--image_size", type=int, default=32, help="size of image")
-    parser.add_argument(
-        "--f",
-        type=int,
-        default=8,
-        help="downsample rate of input image by the autoencoder",
-    )
+    parser.add_argument("--f", type=int, default=8, help="downsample rate of input image by the autoencoder")
     parser.add_argument("--scale_factor", type=float, default=0.18215, help="size of image")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="in channel image")
-    # parser.add_argument("--nf", type=int, default=256, help="channel of model")
     parser.add_argument(
         "--num_res_blocks",
         type=int,
@@ -419,7 +406,6 @@ if __name__ == "__main__":
     parser.add_argument("--num_heads", type=int, default=4, help="number of head")
     parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
     parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
-
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
 
     # training
@@ -438,6 +424,9 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=5e-4, help="learning rate g")
     parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
     parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
+    parser.add_argument("--loss_0_balance_factor", type=float, default=0.2, help="balance factor for loss 0")
+    parser.add_argument("--loss_1_balance_factor", type=float, default=0.3, help="balance factor for loss 1")
+    parser.add_argument("--loss_2_balance_factor", type=float, default=0.5, help="balance factor for loss 2")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
     parser.add_argument("--no_procedually_training", action="store_true", default=False)
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
