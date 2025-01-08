@@ -131,14 +131,14 @@ def sample_and_test(rank, gpu, args):
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
 
     # load content model
-    # ckpt = torch.load(
-    #     "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp, args.epoch_id),
-    #     map_location=device,
-    # )['model_dict']
     ckpt = torch.load(
-        "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
+        "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp, args.epoch_id),
         map_location=device,
-    )   # use this to load pretrained official released ckpt
+    )['model_dict']
+    # ckpt = torch.load(
+    #     "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
+    #     map_location=device,
+    # )   # use this to load pretrained official released ckpt
 
     print("Finish loading model")
     # loading weights from ddp in single gpu             
@@ -288,8 +288,9 @@ def sample_and_test(rank, gpu, args):
             print("Calculating FID ...")
             fid = calculate_fid_given_paths(paths=paths, **kwargs)
             print("FID = {}".format(fid))
-            with open(args.output_log, "a") as f:
-                f.write("Epoch = {}, FID = {}\n".format(args.epoch_id, fid))
+            if args.output_log:
+                with open(args.output_log, "a") as f:
+                    f.write("Epoch = {}, FID = {}\n".format(args.epoch_id, fid))
         dist.barrier()
         dist.destroy_process_group()
     else:

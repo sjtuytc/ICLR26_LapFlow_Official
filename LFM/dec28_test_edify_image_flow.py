@@ -65,26 +65,26 @@ def sample_from_model(model, noise_gaussian_stage_2, model_kwargs, args):
     model_stage_1 = get_denoiser_by_scale(1)
     model_stage_2 = get_denoiser_by_scale(2)
     # generating the lowest scale
-    current_t = torch.tensor([1.0, TIME_SEG_LARGE, 0.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
+    current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
     noise_gaussian_stage_0 = torch.randn_like(down(down(noise_gaussian_stage_2)), device=noise_gaussian_stage_2.device)
     denoised_scale_0 = odeint(model_stage_0, noise_gaussian_stage_0, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())
     assert len(denoised_scale_0) == 3, "should have 3 outputs"
-    noise_gaussian_scale_0_t_large, noise_gaussian_scale_0_final = denoised_scale_0[1], denoised_scale_0[-1]
+    noise_gaussian_scale_0_t_small, noise_gaussian_scale_0_final = denoised_scale_0[1], denoised_scale_0[-1]
     noise_gaussian_scale_0_final_full_scale = up(up(noise_gaussian_scale_0_final))
     return_images.append(noise_gaussian_scale_0_final_full_scale)  # this should be clean lowest scale images
     # generating the middle scale
     noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_stage_2), device=noise_gaussian_stage_2.device)
     renoise_part_before_scale = noise_gaussian_scale_1 - up(down(noise_gaussian_scale_1))
-    noise_stage_1 = up(noise_gaussian_scale_0_t_large) + TIME_SEG_LARGE * 2 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_LARGE, TIME_SEG_SMALL, 0.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    denoised_scale_1 = odeint(model_stage_1, noise_stage_1, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())
+    noised_image_stage_1 = up(noise_gaussian_scale_0_t_small) + (1 - TIME_SEG_SMALL) * 2 * renoise_part_before_scale  # eq 8 of EdifyImage
+    current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
+    denoised_scale_1 = odeint(model_stage_1, noised_image_stage_1, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())
     assert len(denoised_scale_1) == 3, "should have 3 outputs"
-    noise_gaussian_scale_1_t_small, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
+    noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
     noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
     return_images.append(noise_gaussian_scale_1_final_full_scale)
     renoise_part_before_scale = noise_gaussian_stage_2 - up(down(noise_gaussian_stage_2))
-    noise_stage_2 = up(noise_gaussian_scale_1_t_small) + TIME_SEG_SMALL * 2 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_SMALL, 0.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
+    noise_stage_2 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE) * 4 * renoise_part_before_scale  # eq 8 of EdifyImage
+    current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
     denoised_scale_2_final = odeint(model_stage_2, noise_stage_2, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())[-1]
     return_images.append(denoised_scale_2_final)
     
@@ -176,7 +176,7 @@ def sample_and_test(rank, gpu, args):
     if rank == 0 and not os.path.exists(save_dir):
         os.makedirs(save_dir)
 
-    # seed generator
+    # seed generator 
     # seed should be aligned with rank
     # as the same seed can cause identical generation on other gpus
     generator = get_generator(args.generator, args.n_sample, seed)

@@ -1,5 +1,6 @@
-CUDA_VISIBLE_DEVICES=7 bash bash_scripts/run_test.sh test_args/imnet_dit.txt
-CUDA_VISIBLE_DEVICES=2,3,4,6,7 bash bash_scripts/run_test.sh test_args/celeb256_dit.txt
+############################################################################################################
+# Flow Matching Baseline (LFM) commands summary
+############################################################################################################
 
 # [train][Flow Matching][ImagenetFull][4GPUs]
 CUDA_VISIBLE_DEVICES=4,5,6,7 accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
@@ -12,8 +13,19 @@ CUDA_VISIBLE_DEVICES=4,5,6,7 accelerate launch --multi_gpu --num_processes 4 --m
     --save_content --save_content_every 100 \
     --use_grad_checkpointing
 
+# [train][Flow Matching][ImagenetFull][6GPUs]
+CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
+    --dataset imagenet_256 --datadir ./data/imagenet/train \
+    --batch_size 160 --num_epoch 1000 --label_dim 1000 \
+    --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 1000 --label_dropout 0.1 \
+    --save_content --save_content_every 10 \
+    --use_grad_checkpointing
+
 # [train][Flow Matching][Imagenet10][6GPUs]
-CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12452 train_flow_latent.py --exp imnet_f8_ditb2 \
+CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
     --dataset imagenet_256 --datadir ./data/imagenet-10/ \
     --batch_size 160 --num_epoch 1000 --label_dim 1000 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
@@ -23,7 +35,7 @@ CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6
     --save_content --save_content_every 10 \
     --use_grad_checkpointing
 
-# [train][Flow Matching][cifar10][1GPU]
+# [train][Flow Matching-DiT][cifar10][1GPU]
 CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifar10 \
     --dataset cifar10 --datadir ./data/cifar10/ \
     --batch_size 160 --num_epoch 500 \
@@ -31,6 +43,33 @@ CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifa
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
     --save_content --save_content_every 10 --image_space
+
+# [test][Flow Matching-DiT][cifar10]
+CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp B12_dec19_baseline_cifar10 \
+        --dataset cifar10 --batch_size 100 --epoch_id 875 \
+        --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 \
+        --nf 256 --num_res_blocks 2 \
+        --master_port 12004 --num_process_per_node 1 \
+        --method dopri5 --num_steps 0 \
+        --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space
+
+# [train][Flow Matching-UNet][cifar10][1GPU]
+CUDA_VISIBLE_DEVICES=1 python train_flow_latent.py --exp B17_jan5_FM_UNet_cifar10 \
+    --dataset cifar10 --datadir ./data/cifar10/ \
+    --batch_size 160 --num_epoch 500 \
+    --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --save_content --save_content_every 10 --image_space --use_origin_adm
+
+# [test][Flow Matching-UNet][cifar10]
+CUDA_VISIBLE_DEVICES=1 python test_flow_latent.py --exp B17_jan5_FM_UNet_cifar10 \
+        --dataset cifar10 --batch_size 100 --epoch_id 499 \
+        --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 \
+        --nf 256 --num_res_blocks 2 --ch_mult 1 2 3 4\
+        --master_port 12004 --num_process_per_node 1 \
+        --method dopri5 --num_steps 0 --attn_resolution 16 8 4\
+        --model_type DiT-B/2 --num_classes 10 --label_dropout 0. --compute_fid --n_sample 500 --image_space --use_origin_adm
 
 # [train][Edify-Image-FM-DiT][Cifar10][1GPU]
 CUDA_VISIBLE_DEVICES=3 python dec25_train_edify_image_flow.py --exp B16v7_dec27_edify_image_switch_0_1 \
@@ -92,14 +131,6 @@ CUDA_VISIBLE_DEVICES=2 python dec11_train_laplacian_flow.py --exp B15_dec25_cifa
 ############################################################################################################
 # Testing commands summary
 ############################################################################################################
-# [test][baseline FM][cifar10]
-CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp B12_dec19_baseline_cifar10 \
-        --dataset cifar10 --batch_size 100 --epoch_id 875 \
-        --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 \
-        --nf 256 --num_res_blocks 2 \
-        --master_port 12004 --num_process_per_node 1 \
-        --method dopri5 --num_steps 0 \
-        --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space
 
 # [test][Edify-Image-FM-DiT][cifar10]
 CUDA_VISIBLE_DEVICES=3 python dec28_test_edify_image_flow.py --exp B16v7_dec27_edify_image_switch_0_1 \
@@ -111,7 +142,7 @@ CUDA_VISIBLE_DEVICES=3 python dec28_test_edify_image_flow.py --exp B16v7_dec27_e
         --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space
 
 # [test][Edify-Image-FM-UNet][cifar10]
-CUDA_VISIBLE_DEVICES=3 python dec28_test_edify_image_flow.py --exp B17_dec30_unet \
+CUDA_VISIBLE_DEVICES=1 python dec28_test_edify_image_flow.py --exp B17_dec30_unet \
         --dataset cifar10 --batch_size 100 \
         --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 \
         --nf 256 --num_res_blocks 2 --ch_mult 1 2 3 4\
@@ -155,7 +186,15 @@ CUDA_VISIBLE_DEVICES=2 python dec12_test_laplacian_flow.py --exp B7_dec16_cifar1
         --method dopri5 --num_steps 0 --cfg_scale 1.5 \
         --model_type MultiScaleDiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --image_space --real_img_dir ./pytorch_fid/cifar10_train_stat.npy
 
+############################################################################################################
+# Old commands (deprecating)
+############################################################################################################
+
+CUDA_VISIBLE_DEVICES=7 bash bash_scripts/run_test.sh test_args/imnet_dit.txt
+CUDA_VISIBLE_DEVICES=2,3,4,6,7 bash bash_scripts/run_test.sh test_args/celeb256_dit.txt
+
 # LSGM command
 CUDA_VISIBLE_DEVICES=1 python evaluate_vae.py --data data/cifar10 --root checkpoints --save checkpoints/eval_vae --eval_mode evaluate \
         --checkpoint checkpoints/vae2/checkpoint.pt --num_process_per_node 1 --fid_dir checkpoints/vae_fid \
         --fid_eval --nll_eval --master_address localhost
+
