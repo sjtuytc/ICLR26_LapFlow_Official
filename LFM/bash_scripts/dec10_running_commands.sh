@@ -1,11 +1,11 @@
 ############################################################################################################
 # Flow Matching Baseline (LFM) commands summary
 ############################################################################################################
-
+srun --time=4:00:00 --gres=gpu:H100:4 --partition=ice-gpu --cpus-per-task=4 --mem-per-cpu=6G --pty bash
 # [train][Flow Matching][ImagenetFull][4GPUs]
-CUDA_VISIBLE_DEVICES=4,5,6,7 accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
+accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
     --dataset imagenet_256 --datadir ./data/imagenet/train \
-    --batch_size 160 --num_epoch 1000 --label_dim 1000 \
+    --batch_size 200 --num_epoch 1000 --label_dim 1000 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
