@@ -111,6 +111,7 @@ def train(args):
             init_kwargs = {"wandb": {"name": experiment_name}}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
+    accelerator.print("Args:", args)
 
     if args.resume or os.path.exists(os.path.join(exp_path, "content.pth")):
         checkpoint_file = os.path.join(exp_path, "content.pth")
@@ -350,9 +351,8 @@ if __name__ == "__main__":
     parser.add_argument("--num_epoch", type=int, default=1200)
 
     parser.add_argument("--lr", type=float, default=5e-4, help="learning rate g")
-
-    parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
-    parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
+    # parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
+    # parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
 
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
