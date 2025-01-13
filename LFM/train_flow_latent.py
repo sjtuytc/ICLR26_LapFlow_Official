@@ -108,7 +108,11 @@ def train(args):
         if not args.close_wandb:
             date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
             experiment_name = date_string + "_" + args.exp
-            init_kwargs = {"wandb": {"name": experiment_name}}
+            wandb_options = {"name": experiment_name}
+            if args.run_id:
+                wandb_options['id'] = args.run_id
+                wandb_options['resume'] = "must"
+            init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
 
@@ -226,7 +230,7 @@ def train(args):
             v = model(t.squeeze(), z_t, y)
             loss = F.mse_loss(v, u)
             accelerator.backward(loss)
-            report_dict = {"loss": get_running_mean(report_dict, "loss", loss.item()), "epoch": epoch}
+            report_dict = {"loss": loss.item(), "epoch": epoch}
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             global_step += 1
@@ -254,7 +258,6 @@ def train(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("ddgan parameters")
     parser.add_argument("--seed", type=int, default=1024, help="seed used for initialization")
-
     parser.add_argument("--resume", action="store_true", default=False)
     parser.add_argument("--model_ckpt", type=str, default=None, help="Model ckpt to init from")
 
@@ -331,10 +334,10 @@ if __name__ == "__main__":
     parser.add_argument("--num_heads", type=int, default=4, help="number of head")
     parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
     parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
-
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
 
     # training
+    parser.add_argument("--run_id", type=str, default="")
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
     parser.add_argument("--dataset", default="cifar10", help="name of dataset")
     parser.add_argument("--datadir", default="./data")
