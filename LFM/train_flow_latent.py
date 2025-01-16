@@ -23,6 +23,7 @@ from datasets_prep import get_dataset
 from EMA import EMA
 from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
+import torch.distributed as dist
 from test_flow_latent import sample_from_model
 
 # faster training
@@ -165,7 +166,7 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        sample_num = 8
+                        sample_num = min([8, len(y)])
                         rand = torch.randn_like(z_0)[:sample_num]
                         if y is not None:
                             class_sample = y[:sample_num]
@@ -173,18 +174,21 @@ def train(args):
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
                         fake_sample_w_o_cfg = sample_from_model(model, rand, {"y": class_sample}, args)[-1]
-                        if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
-                            model_module = model.module
+                        if args.num_classes > 1:  # only open CFG when there are more than one class
+                            if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+                                model_module = model.module
+                            else:
+                                model_module = model
+                            args.cfg_scale = 1.5  # open cfg
+                            rand = torch.cat([rand, rand], 0)
+                            y_null = torch.tensor([args.num_classes] * sample_num, device=device) if "DiT" in args.model_type else torch.zeros_like(y)
+                            class_sample = torch.cat([class_sample, y_null], 0)
+                            model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
+                            fake_sample_cfg = sample_from_model(model_module, rand, model_kwargs, args)[-1]
+                            fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
+                            fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
                         else:
-                            model_module = model
-                        args.cfg_scale = 1.5  # open cfg
-                        rand = torch.cat([rand, rand], 0)
-                        y_null = torch.tensor([args.num_classes] * sample_num, device=device) if "DiT" in args.model_type else torch.zeros_like(y)
-                        class_sample = torch.cat([class_sample, y_null], 0)
-                        model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
-                        fake_sample_cfg = sample_from_model(model_module, rand, model_kwargs, args)[-1]
-                        fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
-                        fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
+                            fake_sample = fake_sample_w_o_cfg
                         if args.image_space:  # untested
                             fake_image = fake_sample
                         else:
@@ -253,7 +257,8 @@ def train(args):
         if not args.no_lr_decay:
             scheduler.step()
 
-
+    if dist.is_initialized():
+        dist.destroy_process_group()
 
 # %%
 if __name__ == "__main__":

@@ -148,14 +148,17 @@ def sample_and_test(rank, gpu, args):
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
 
     # load content model
-    ckpt = torch.load(
-        "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp),
-        map_location=device,
-    )['model_dict']
-    # ckpt = torch.load(
-    #     "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
-    #     map_location=device,
-    # )   # use this to load pretrained official released ckpt
+    if args.epoch_id < 0:
+        print("Loading content model...")
+        ckpt = torch.load(
+            "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp),
+            map_location=device,
+        )['model_dict']
+    else:
+        ckpt = torch.load(
+            "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
+            map_location=device,
+        )   # use this to load pretrained official released ckpt
 
     print("Finish loading model")
     # loading weights from ddp in single gpu             
