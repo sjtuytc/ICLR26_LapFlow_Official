@@ -1,10 +1,12 @@
 #!/bin/bash
 
 # Path to your SLURM script
-SBATCH_SCRIPT="bash_scripts/slurm_script.sbatch"
+SBATCH_SCRIPT="bash_scripts/jan16_multi_node_slurm_script.sbatch"
+# SBATCH_SCRIPT="bash_scripts/slurm_script.sbatch"  
+# 8 gpus should change to two hours when using this
 
-# Time interval between submissions (2 hours = 7200 seconds)
-INTERVAL=7260
+# Time interval between submissions (1 hours = 3640 seconds)
+INTERVAL=3640
 
 # Loop indefinitely
 while true; do

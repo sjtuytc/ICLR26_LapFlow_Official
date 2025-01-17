@@ -25,6 +25,7 @@ from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
 import torch.distributed as dist
 from test_flow_latent import sample_from_model
+from diffusers.models import AutoencoderKL
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -49,10 +50,8 @@ def get_weight(model):
 
 # %%
 def train(args):
-    from diffusers.models import AutoencoderKL
-
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
-
+    print("Begin training ...")
     # Setup accelerator:
     additional_kwargs = {}
     if not args.close_wandb:
