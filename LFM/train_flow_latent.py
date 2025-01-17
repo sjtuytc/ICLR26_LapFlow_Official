@@ -51,7 +51,6 @@ def get_weight(model):
 # %%
 def train(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
-    print("Begin training ...")
     # Setup accelerator:
     additional_kwargs = {}
     if not args.close_wandb:
