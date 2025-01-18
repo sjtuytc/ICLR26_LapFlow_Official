@@ -12,6 +12,7 @@ import lmdb
 import numpy as np
 import torch.utils.data as data
 from PIL import Image
+import torch
 
 
 def num_samples(dataset, train):
@@ -36,7 +37,7 @@ class LMDBDataset(data.Dataset):
         self.is_encoded = is_encoded
 
     def __getitem__(self, index):
-        target = [0]
+        target = torch.tensor(0)
         with self.data_lmdb.begin(write=False, buffers=True) as txn:
             data = txn.get(str(index).encode())
             if self.is_encoded:

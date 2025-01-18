@@ -23,6 +23,9 @@ from datasets_prep import get_dataset
 from EMA import EMA
 from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
+import torch.distributed as dist
+from test_flow_latent import sample_from_model
+from diffusers.models import AutoencoderKL
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -45,18 +48,9 @@ def get_weight(model):
     return size_all_mb
 
 
-def sample_from_model(model, x_0):
-    t = torch.tensor([1.0, 0.0], dtype=x_0.dtype, device="cuda")
-    fake_image = odeint(model, x_0, t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
-    return fake_image
-
-
 # %%
 def train(args):
-    from diffusers.models import AutoencoderKL
-
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
-
     # Setup accelerator:
     additional_kwargs = {}
     if not args.close_wandb:
@@ -113,9 +107,14 @@ def train(args):
         if not args.close_wandb:
             date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
             experiment_name = date_string + "_" + args.exp
-            init_kwargs = {"wandb": {"name": experiment_name}}
+            wandb_options = {"name": experiment_name}
+            if args.run_id:
+                wandb_options['id'] = args.run_id
+                wandb_options['resume'] = "must"
+            init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
+    accelerator.print("Args:", args)
 
     if args.resume or os.path.exists(os.path.join(exp_path, "content.pth")):
         checkpoint_file = os.path.join(exp_path, "content.pth")
@@ -160,6 +159,69 @@ def train(args):
                 z_0 = x_0 * args.scale_factor
             else:
                 z_0 = first_stage_model.encode(x_0).latent_dist.sample().mul_(args.scale_factor)
+            
+            if accelerator.is_main_process and iteration == 0:
+                if epoch % args.plot_every == 0:
+                    with torch.no_grad():
+                        torch.manual_seed(0)
+                        sample_num = min([8, len(y)])
+                        rand = torch.randn_like(z_0)[:sample_num]
+                        if y is not None:
+                            class_sample = y[:sample_num]
+                        else:
+                            class_sample = None
+                        args.compute_nfe, args.cfg_scale = False, 0.0
+                        fake_sample_w_o_cfg = sample_from_model(model, rand, {"y": class_sample}, args)[-1]
+                        if args.num_classes > 1:  # only open CFG when there are more than one class
+                            if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+                                model_module = model.module
+                            else:
+                                model_module = model
+                            args.cfg_scale = 1.5  # open cfg
+                            rand = torch.cat([rand, rand], 0)
+                            y_null = torch.tensor([args.num_classes] * sample_num, device=device) if "DiT" in args.model_type else torch.zeros_like(y)
+                            class_sample = torch.cat([class_sample, y_null], 0)
+                            model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
+                            fake_sample_cfg = sample_from_model(model_module, rand, model_kwargs, args)[-1]
+                            fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
+                            fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
+                        else:
+                            fake_sample = fake_sample_w_o_cfg
+                        if args.image_space:  # untested
+                            fake_image = fake_sample
+                        else:
+                            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+                    wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
+                    wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
+                    image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
+                    torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
+                    accelerator.print(f"Saved image at path {image_save_path}.")
+
+                if args.save_content:
+                    if epoch % args.save_content_every == 0:
+                        accelerator.print("Saving content.")
+                        content = {
+                            "epoch": epoch + 1,
+                            "global_step": global_step,
+                            "args": args,
+                            "model_dict": model.state_dict(),
+                            "optimizer": optimizer.state_dict(),
+                            "scheduler": scheduler.state_dict(),
+                        }
+
+                        torch.save(content, os.path.join(exp_path, "content.pth"))
+
+                if epoch % args.save_ckpt_every == 0:
+                    if args.use_ema:
+                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
+
+                    torch.save(
+                        model.state_dict(),
+                        os.path.join(exp_path, "model_{}.pth".format(epoch)),
+                    )
+                    if args.use_ema:
+                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
+
             # sample t
             t = torch.rand((z_0.size(0),), dtype=dtype, device=device)
             t = t.view(-1, 1, 1, 1)
@@ -171,7 +233,7 @@ def train(args):
             v = model(t.squeeze(), z_t, y)
             loss = F.mse_loss(v, u)
             accelerator.backward(loss)
-            report_dict = {"loss": get_running_mean(report_dict, "loss", loss.item()), "epoch": epoch}
+            report_dict = {"loss": loss.item(), "epoch": epoch}
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             global_step += 1
@@ -193,65 +255,13 @@ def train(args):
         if not args.no_lr_decay:
             scheduler.step()
 
-        if accelerator.is_main_process:
-            if epoch % args.plot_every == 0:
-                with torch.no_grad():
-                    torch.manual_seed(0)
-                    sample_num = 8
-                    rand = torch.randn_like(z_0)[:sample_num]
-                    if y is not None:
-                        class_sample = y[:sample_num]
-                    else:
-                        class_sample = None
-                    sample_model = partial(model, y=class_sample)
-                    # sample_func = lambda t, x: model(t, x, y=y)
-                    fake_sample = sample_from_model(sample_model, rand)[-1]
-                    if args.image_space:
-                        fake_image = fake_sample
-                    else:
-                        fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
-                wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
-                wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
-                image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
-                torchvision.utils.save_image(
-                    fake_image,
-                    image_save_path,
-                    normalize=True,
-                    value_range=(-1, 1),
-                )
-                accelerator.print(f"Saved image at path {image_save_path}.")
-
-            if args.save_content:
-                if epoch % args.save_content_every == 0:
-                    accelerator.print("Saving content.")
-                    content = {
-                        "epoch": epoch + 1,
-                        "global_step": global_step,
-                        "args": args,
-                        "model_dict": model.state_dict(),
-                        "optimizer": optimizer.state_dict(),
-                        "scheduler": scheduler.state_dict(),
-                    }
-
-                    torch.save(content, os.path.join(exp_path, "content.pth"))
-
-            if epoch % args.save_ckpt_every == 0:
-                if args.use_ema:
-                    optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
-                torch.save(
-                    model.state_dict(),
-                    os.path.join(exp_path, "model_{}.pth".format(epoch)),
-                )
-                if args.use_ema:
-                    optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
+    if dist.is_initialized():
+        dist.destroy_process_group()
 
 # %%
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("ddgan parameters")
     parser.add_argument("--seed", type=int, default=1024, help="seed used for initialization")
-
     parser.add_argument("--resume", action="store_true", default=False)
     parser.add_argument("--model_ckpt", type=str, default=None, help="Model ckpt to init from")
 
@@ -328,10 +338,10 @@ if __name__ == "__main__":
     parser.add_argument("--num_heads", type=int, default=4, help="number of head")
     parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
     parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
-
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
 
     # training
+    parser.add_argument("--run_id", type=str, default="")
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
     parser.add_argument("--dataset", default="cifar10", help="name of dataset")
     parser.add_argument("--datadir", default="./data")
@@ -347,9 +357,8 @@ if __name__ == "__main__":
     parser.add_argument("--num_epoch", type=int, default=1200)
 
     parser.add_argument("--lr", type=float, default=5e-4, help="learning rate g")
-
-    parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
-    parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
+    # parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
+    # parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
 
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
@@ -367,5 +376,12 @@ if __name__ == "__main__":
     parser.add_argument("--save_ckpt_every", type=int, default=25, help="save ckpt every x epochs")
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
 
+    # sampling arguments
+    parser.add_argument("--use_karras_samplers", action="store_true", default=False)
+    parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--method", type=str, default="dopri5", help="solver_method", choices=["dopri5", "dopri8", "adaptive_heun", "bosh3", "euler", "midpoint", "rk4", "heun", "multistep", "stochastic", "dpm"])
+    parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
+    parser.add_argument("--perturb", action="store_true", default=False)
     args = parser.parse_args()
     train(args)
