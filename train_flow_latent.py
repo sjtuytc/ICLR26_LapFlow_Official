@@ -118,7 +118,7 @@ def train(args):
 
     if args.resume or os.path.exists(os.path.join(exp_path, "content.pth")):
         checkpoint_file = os.path.join(exp_path, "content.pth")
-        checkpoint = torch.load(checkpoint_file, map_location=device)
+        checkpoint = torch.load(checkpoint_file, map_location=device, weights_only=False)
         init_epoch = checkpoint["epoch"]
         epoch = init_epoch
         model.load_state_dict(checkpoint["model_dict"])
@@ -132,7 +132,7 @@ def train(args):
 
     elif args.model_ckpt and os.path.exists(os.path.join(exp_path, args.model_ckpt)):
         checkpoint_file = os.path.join(exp_path, args.model_ckpt)
-        checkpoint = torch.load(checkpoint_file, map_location=device)
+        checkpoint = torch.load(checkpoint_file, map_location=device, weights_only=False)
         epoch = int(args.model_ckpt.split("_")[-1][:-4])
         init_epoch = epoch
         model.load_state_dict(checkpoint)
