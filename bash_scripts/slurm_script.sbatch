@@ -9,14 +9,11 @@
 #SBATCH --error=saved_info/slurm-%j.err           # Save stderr to file
 
 # Load necessary modules and activate the environment if needed
-# Example:
-# module load cuda/11.8
-# source activate my_conda_env
 echo "Starting job on $(hostname)"
 echo "SLURM Job ID: $SLURM_JOB_ID"
 
 # Execute the training command
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12452 train_flow_latent.py \
+accelerate launch --multi_gpu --num_processes 8 --num_machines --mixed_precision no --dynamo_backend no --main_process_port 12452 train_flow_latent.py \
     --exp dec27_imagenetfull_LFM --run_id 4qth2hjl \
     --dataset imagenet_256 --datadir ./data/imagenet/train \
     --batch_size 200 --num_epoch 1000 --label_dim 1000 \

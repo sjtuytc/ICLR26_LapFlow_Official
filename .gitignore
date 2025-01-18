@@ -34,25 +34,25 @@ results/*
 
 *.pt
 
-DiT/wandb/*
-DiT/wandb
-DiT/wandb/latest-run
-DiT/wandb/latest-run/*
-DiT/pretrained_ckpts/*
+old_baselines/DiT/wandb/*
+old_baselines/DiT/wandb
+old_baselines/DiT/wandb/latest-run
+old_baselines/DiT/wandb/latest-run/*
+old_baselines/DiT/pretrained_ckpts/*
+old_baselines/Pyramid-Flow/pretrained_models/*
+old_baselines/Pyramid-Flow/results/*
+old_baselines/Pyramid-Flow/wandb/*
+old_baselines/Pyramid-Flow/wandb
 
-Pyramid-Flow/pretrained_models/*
-Pyramid-Flow/results/*
-Pyramid-Flow/wandb/*
-Pyramid-Flow/wandb
+saved_info
+__pycache__/
+*.jpg
+wandb
+*.pb
+data
+generated_samples
 
-LFM/saved_info
-LFM/__pycache__/
-LFM/*.jpg
-LFM/wandb
-LFM/*.pb
-LFM/data
-LFM/generated_samples
-
+LFM/
 LSGM/
 LSGM/*
 NVAE
