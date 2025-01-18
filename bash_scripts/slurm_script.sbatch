@@ -13,7 +13,7 @@ echo "Starting job on $(hostname)"
 echo "SLURM Job ID: $SLURM_JOB_ID"
 
 # Execute the training command
-accelerate launch --multi_gpu --num_processes 8 --num_machines --mixed_precision no --dynamo_backend no --main_process_port 12452 train_flow_latent.py \
+accelerate launch --multi_gpu --num_processes 8 --num_machines 1 --mixed_precision no --dynamo_backend no --main_process_port 12452 train_flow_latent.py \
     --exp dec27_imagenetfull_LFM --run_id 4qth2hjl \
     --dataset imagenet_256 --datadir ./data/imagenet/train \
     --batch_size 200 --num_epoch 1000 --label_dim 1000 \
