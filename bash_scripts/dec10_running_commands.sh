@@ -3,7 +3,7 @@
 ############################################################################################################
 # use run_sbatch_every_two_hours.sh to auto requeue jobs
 srun --time=4:00:00 --gres=gpu:H100:4 --partition=ice-gpu --cpus-per-task=4 --mem-per-cpu=6G --pty bash
-srun --time=1:00:00 --gres=gpu:H100:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty bash
+srun --time=2:00:00 --gres=gpu:H100:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty bash
 
 # [train][Flow Matching][ImagenetFull][Dice-8GPUs]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12452 train_flow_latent.py --exp jan16_imagenet_dit_L2_LFM --run_id rpsrflu3\
@@ -28,7 +28,7 @@ accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_
     --use_grad_checkpointing
 
 # [train][Flow Matching DiT][Celeb][6GPUs]
-CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12414 train_flow_latent.py --exp jan13_celeb_baseline \
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12414 train_flow_latent.py --exp jan21_celeb_baseline \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
@@ -47,8 +47,8 @@ CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 python test_flow_latent.py --exp jan13_celeb_ba
         --method dopri5 --num_steps 0 \
         --model_type DiT-L/2 --num_classes 1 --label_dropout 0. --compute_fid --num_process_per_node 6 --cfg_scale 1.0 --real_img_dir ./pytorch_fid/celebahq_stat.npy
 
-# [train][Flow Matching][ImagenetFull][6GPUs]
-CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
+# [train][Flow Matching][ImagenetFull][6GPUs], EMA not implemented yet
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12452 train_flow_latent.py --exp jan21_imagenet_full_LFM_retrain \
     --dataset imagenet_256 --datadir ./data/imagenet/train \
     --batch_size 160 --num_epoch 1000 --label_dim 1000 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
@@ -56,7 +56,16 @@ CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1000 --label_dropout 0.1 \
     --save_content --save_content_every 10 \
-    --use_grad_checkpointing
+    --use_grad_checkpointing --use_ema
+
+# [test][baseline][imagenet-full][multi-gpu]
+python test_flow_latent.py --exp dec27_imagenetfull_LFM \
+        --dataset imagenet_256 --batch_size 100 --epoch_id 875 \
+        --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+        --nf 256 --num_res_blocks 2 \
+        --master_port 12421 \
+        --method dopri5 --num_steps 0 \
+        --model_type DiT-B/2 --num_classes 1001 --label_dropout 0. --compute_fid --num_process_per_node 8 --cfg_scale 1.5 --real_img_dir ./pytorch_fid/imagenet_stat.npy
 
 # [train][Flow Matching][Imagenet10][6GPUs]
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12452 train_flow_latent.py --exp dec27_imagenetfull_LFM \
@@ -183,15 +192,6 @@ CUDA_VISIBLE_DEVICES=1 python dec28_test_edify_image_flow.py --exp B17_dec30_une
         --master_port 12124 --num_process_per_node 1 \
         --method dopri5 --num_steps 0 --use_origin_adm --attn_resolution 16 8 4 \
         --model_type DiT-B/2 --num_classes 10 --label_dropout 0. --compute_fid --n_sample 500 --image_space
-
-# [test][baseline][imagenet-full][multi-gpu]
-CUDA_VISIBLE_DEVICES=2,3,4,6,7 python test_flow_latent.py --exp imnet_f8_ditb2 \
-        --dataset imagenet_256 --batch_size 100 --epoch_id 875 \
-        --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
-        --nf 256 --num_res_blocks 2 \
-        --master_port 12421 \
-        --method dopri5 --num_steps 0 \
-        --model_type DiT-B/2 --num_classes 1001 --label_dropout 0. --compute_fid --num_process_per_node 5 --cfg_scale 1.5 --real_img_dir ./pytorch_fid/imagenet_stat.npy
 
 # [test][baseline][imagenet-full][single-gpu]
 CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp imnet_f8_ditb2 \
