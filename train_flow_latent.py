@@ -21,11 +21,13 @@ from accelerate import Accelerator
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
 from EMA import EMA
+from copy import deepcopy
 from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
 import torch.distributed as dist
 from test_flow_latent import sample_from_model
 from diffusers.models import AutoencoderKL
+from collections import OrderedDict
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -47,6 +49,26 @@ def get_weight(model):
     size_all_mb = sum(p.numel() for p in model.parameters()) / 1024**2
     return size_all_mb
 
+ 
+def requires_grad(model, flag=True):
+    """
+    Set requires_grad flag for all parameters in a model.
+    """
+    for p in model.parameters():
+        p.requires_grad = flag
+ 
+
+@torch.no_grad()
+def update_ema(ema_model, model, decay=0.9999):
+    """
+    Step the EMA model towards the current model.
+    """
+    ema_params = OrderedDict(ema_model.named_parameters())
+    model_params = OrderedDict(model.named_parameters())
+ 
+    for name, param in model_params.items():
+        # TODO: Consider applying only to params that require_grad to avoid small numerical changes of pos_embed
+        ema_params[name].mul_(decay).add_(param.data, alpha=1 - decay)
 
 # %%
 def train(args):
@@ -89,6 +111,8 @@ def train(args):
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
 
     if args.use_ema:
+        ema = deepcopy(model).to(device)
+        requires_grad(ema, False)
         optimizer = EMA(optimizer, ema_decay=args.ema_decay)
 
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
@@ -148,6 +172,16 @@ def train(args):
     log_steps = 0
     report_dict = {}
     start_time = time()
+
+    if args.use_ema:
+        if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+            model_module = model.module
+        else:
+            model_module = model
+        update_ema(ema, model_module, decay=0)  # Ensure EMA is initialized with synced weights
+        model.train()  # important! This enables embedding dropout for classifier-free guidance
+        ema.eval()  # EMA model should always be in eval mode
+
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
             x_0 = x.to(device, dtype=dtype, non_blocking=True)
