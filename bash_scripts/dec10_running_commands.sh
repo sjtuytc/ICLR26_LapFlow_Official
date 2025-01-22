@@ -124,7 +124,7 @@ CUDA_VISIBLE_DEVICES=3 python dec25_train_edify_image_flow.py --exp B16v7_dec27_
     --save_content --save_content_every 10 --image_space --plot_every 1
 
 # [train][Edify-Image-FM-UNet][Cifar10][1GPU], note model_type is not used
-CUDA_VISIBLE_DEVICES=7 python dec25_train_edify_image_flow.py --exp B18_jan22_fix_edify_image \
+CUDA_VISIBLE_DEVICES=6 python dec25_train_edify_image_flow.py --exp B18p_jan22_fix_edify_image \
     --dataset cifar10 --datadir ./data/cifar10/ \
     --batch_size 160 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
