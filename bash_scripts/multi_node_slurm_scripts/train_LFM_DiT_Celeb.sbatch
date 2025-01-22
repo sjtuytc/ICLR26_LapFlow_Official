@@ -24,7 +24,7 @@ NODE_RANK=$SLURM_PROCID
 WORLD_SIZE=$(($GPUS_PER_NODE*$NNODES))
 
 CMD=" \
-    train_flow_latent.py --exp jan21_celeb_baseline \
+    train_flow_latent.py --exp jan21_celeb_baseline --run_id c4d0yb92 \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \

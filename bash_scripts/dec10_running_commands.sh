@@ -38,14 +38,14 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_process
     --save_content --save_content_every 1 \
     --use_grad_checkpointing
 
-# [test][LFM DiT][Celeb][6 GPUs]
-CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 python test_flow_latent.py --exp jan13_celeb_baseline \
+# [test][LFM DiT][Celeb][8 GPUs]
+python test_flow_latent.py --exp jan21_celeb_baseline \
         --dataset celeba_256 --batch_size 32 --epoch_id 475 \
         --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
         --nf 256 --num_res_blocks 2 \
         --master_port 12421 \
         --method dopri5 --num_steps 0 \
-        --model_type DiT-L/2 --num_classes 1 --label_dropout 0. --compute_fid --num_process_per_node 6 --cfg_scale 1.0 --real_img_dir ./pytorch_fid/celebahq_stat.npy
+        --model_type DiT-L/2 --num_classes 1 --label_dropout 0. --compute_fid --num_process_per_node 8 --cfg_scale 1.0 --real_img_dir ./pytorch_fid/celebahq_stat.npy
 
 # [train][Flow Matching][ImagenetFull][6GPUs], EMA not implemented yet
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12452 train_flow_latent.py --exp jan21_imagenet_full_LFM_retrain \
