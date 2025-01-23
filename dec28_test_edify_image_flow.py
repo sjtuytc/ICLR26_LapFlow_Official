@@ -22,7 +22,7 @@ from torch import nn
 from torch.multiprocessing import Process
 from torchdiffeq import odeint_adjoint as odeint
 from tqdm import tqdm
-from dec25_train_edify_image_flow import down, up, TIME_SEG_LARGE, TIME_SEG_SMALL
+from dec25_train_edify_image_flow import down, up, TIME_SEG_LARGE, TIME_SEG_SMALL, edify_image_sample_from_model
 
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
@@ -38,59 +38,6 @@ class NFECount(nn.Module):
     def __call__(self, t, x, *args, **kwargs):
         self.nfe += 1.0
         return self.model(t, x, *args, **kwargs)
-
-
-def sample_from_model(model, noise_gaussian_stage_2, model_kwargs, args):
-    if args.method in ADAPTIVE_SOLVER:
-        options = {
-            "dtype": torch.float64,
-        }
-    else:
-        options = {"step_size": args.step_size, "perturb": args.perturb}
-    if args.compute_nfe:
-        # model.count_nfe = True
-        model = NFECount(model).to(noise_gaussian_stage_2.device)  # count wrapper
-
-    def get_denoiser_by_scale(scale_selector):
-        def denoiser(t, noise):
-            if args.cfg_scale > 1.0:
-                return model.forward_with_cfg(t, noise, scale_selector=scale_selector, **model_kwargs)
-            else:
-                return model(t, noise, scale_selector=scale_selector, **model_kwargs)
-        return denoiser
-    
-    return_images = []
-    # prepare models
-    model_stage_0 = get_denoiser_by_scale(0)
-    model_stage_1 = get_denoiser_by_scale(1)
-    model_stage_2 = get_denoiser_by_scale(2)
-    # generating the lowest scale
-    current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    noise_gaussian_stage_0 = torch.randn_like(down(down(noise_gaussian_stage_2)), device=noise_gaussian_stage_2.device)
-    denoised_scale_0 = odeint(model_stage_0, noise_gaussian_stage_0, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())
-    assert len(denoised_scale_0) == 3, "should have 3 outputs"
-    noise_gaussian_scale_0_t_small, noise_gaussian_scale_0_final = denoised_scale_0[1], denoised_scale_0[-1]
-    noise_gaussian_scale_0_final_full_scale = up(up(noise_gaussian_scale_0_final))
-    return_images.append(noise_gaussian_scale_0_final_full_scale)  # this should be clean lowest scale images
-    # generating the middle scale
-    noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_stage_2), device=noise_gaussian_stage_2.device)
-    renoise_part_before_scale = noise_gaussian_scale_1 - up(down(noise_gaussian_scale_1))
-    noised_image_stage_1 = up(noise_gaussian_scale_0_t_small) + (1 - TIME_SEG_SMALL) * 2 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    denoised_scale_1 = odeint(model_stage_1, noised_image_stage_1, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())
-    assert len(denoised_scale_1) == 3, "should have 3 outputs"
-    noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
-    noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
-    return_images.append(noise_gaussian_scale_1_final_full_scale)
-    renoise_part_before_scale = noise_gaussian_stage_2 - up(down(noise_gaussian_stage_2))
-    noise_stage_2 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE) * 4 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    denoised_scale_2_final = odeint(model_stage_2, noise_stage_2, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())[-1]
-    return_images.append(denoised_scale_2_final)
-    
-    if args.compute_nfe:
-        return denoised_scale_2_final, model.nfe
-    return denoised_scale_2_final
 
 
 def sample_from_model_with_fixed_step_solver(model, x, model_kwargs, generator, args):
@@ -209,7 +156,7 @@ def sample_and_test(rank, gpu, args):
                 model_kwargs = dict(y=y)
 
         if not args.use_karras_samplers:
-            fake_sample = sample_from_model(model, x, model_kwargs, args)
+            fake_sample = edify_image_sample_from_model(model, x, model_kwargs, args, largest_only=True)
         else:
             fake_sample = sample_from_model_with_fixed_step_solve(model, x, model_kwargs, generator, args)
 
@@ -217,7 +164,7 @@ def sample_and_test(rank, gpu, args):
             fake_sample, _ = fake_sample.chunk(2, dim=0)  # Remove null class samples
 
         if args.image_space:
-            fake_image = fake_sample * args.scale_factor
+            fake_image = fake_sample
         else:
             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         return fake_image

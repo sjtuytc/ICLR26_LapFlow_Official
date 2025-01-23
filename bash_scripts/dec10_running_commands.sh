@@ -120,7 +120,7 @@ CUDA_VISIBLE_DEVICES=3 python dec25_train_edify_image_flow.py --exp B16v7_dec27_
     --batch_size 160 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 100 \
     --save_content --save_content_every 10 --image_space --plot_every 1
 
 # [train][Edify-Image-FM-UNet][Cifar10][1GPU], note model_type is not used
@@ -129,7 +129,7 @@ CUDA_VISIBLE_DEVICES=5 python dec25_train_edify_image_flow.py --exp B18ppp_jan22
     --batch_size 160 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 1000 \
+    --model_type DiT-B/2 --num_classes 10 --label_dropout 0.1 --save_ckpt_every 100 \
     --save_content --save_content_every 10 --image_space --plot_every 1 --use_origin_adm 
 
 # [test][Edify-Image-FM-UNet][cifar10]
@@ -138,8 +138,8 @@ CUDA_VISIBLE_DEVICES=1 python dec28_test_edify_image_flow.py --exp B18pp_jan22_f
         --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 3 \
         --nf 256 --num_res_blocks 2 --ch_mult 1 2 3 4\
         --master_port 12124 --num_process_per_node 1 \
-        --method dopri5 --num_steps 0 --use_origin_adm --attn_resolution 16 8 4 \
-        --model_type DiT-B/2 --num_classes 10 --label_dropout 0. --compute_fid --n_sample 500 --image_space --cfg_scale 1.0
+        --method dopri8 --num_steps 0 --use_origin_adm --attn_resolution 16 8 4 \
+        --model_type DiT-B/2 --num_classes 10 --label_dropout 0. --compute_fid --n_sample 500 --image_space --cfg_scale 1.0 --epoch_id -1
 
 # train ours on Imagenet_256, 6 GPUs todo: check bs and num_epoch here
 CUDA_VISIBLE_DEVICES=2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12124 dec11_train_laplacian_flow.py --exp dec14_ours_w_procedurelly_training \

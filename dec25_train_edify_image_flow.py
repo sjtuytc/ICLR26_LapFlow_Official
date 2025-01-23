@@ -78,7 +78,7 @@ def sample_from_model(model, x_0):
     return fake_image
 
 
-def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, args):
+def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, args, largest_only=False):
     if args.method in ADAPTIVE_SOLVER:
         options = {"dtype": torch.float64}
     else:
@@ -124,7 +124,10 @@ def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, a
     return_images.append(denoised_scale_0_final)
     if args.compute_nfe:
         return torch.cat(return_images), model.nfe
-    return torch.cat(return_images)
+    if largest_only:
+        return denoised_scale_0_final
+    else:
+        return torch.cat(return_images)
 
 
 def generate_xt_and_u(z_1_data, t, scale_selector):
