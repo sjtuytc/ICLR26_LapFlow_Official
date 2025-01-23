@@ -24,6 +24,7 @@ from EMA import EMA
 from models.PyramidFlowDiT import create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_running_mean, copy_source, get_weight
+from torch import nn
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -32,6 +33,21 @@ torch.backends.cudnn.allow_tf32 = True
 TIME_SEG_SMALL = 0.33  # T2
 TIME_SEG_LARGE = 0.67  # T1
 LAPLACIAN_SCALING_FACTOR = 2
+
+
+ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
+FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
+
+
+class NFECount(nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+        self.register_buffer("nfe", torch.tensor(0.0))
+
+    def __call__(self, t, x, *args, **kwargs):
+        self.nfe += 1.0
+        return self.model(t, x, *args, **kwargs)
 
 
 def generate_laplacian_pyramid(max_res_data, disable_residual=False):
@@ -62,16 +78,34 @@ def sample_from_model(model, x_0):
     return fake_image
 
 
-def edify_image_sample_from_model(model, noise_gaussian_scale_0, class_sample):
+def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, args):
+    if args.method in ADAPTIVE_SOLVER:
+        options = {"dtype": torch.float64}
+    else:
+        options = {"step_size": args.step_size, "perturb": args.perturb}
+    if args.compute_nfe:
+        # model.count_nfe = True
+        model = NFECount(model).to(noise_gaussian_scale_0.device)  # count wrapper
+
+    def get_denoiser_by_scale(scale_selector):
+        def denoiser(t, x_0):
+            if args.cfg_scale > 1.0:
+                return model.forward_with_cfg(t, x_0, **model_kwargs, scale_selector=scale_selector)
+            else:
+                return model(t, x_0, **model_kwargs, scale_selector=scale_selector)
+        return denoiser, model.parameters()
+    
+    partial_odeint = partial(odeint, method=args.method, options=options, atol=args.atol, rtol=args.rtol,
+                            adjoint_method=args.method, adjoint_atol=args.atol, adjoint_rtol=args.rtol)
     return_images = []
     # prepare models
-    model_stage_2 = partial(model, y=class_sample, scale_selector=2)
-    model_stage_1 = partial(model, y=class_sample, scale_selector=1)
-    model_stage_0 = partial(model, y=class_sample, scale_selector=0)
+    model_stage_2, model_stage_2_parameters = get_denoiser_by_scale(scale_selector=2)
+    model_stage_1, model_stage_1_parameters = get_denoiser_by_scale(scale_selector=1)
+    model_stage_0, model_stage_0_parameters = get_denoiser_by_scale(scale_selector=0)
     # generating the lowest scale
     current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
     noise_gaussian_scale_2 = down(noise_gaussian_scale_0, 4)
-    denoised_scale_2 = odeint(model_stage_2, noise_gaussian_scale_2, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_2.func.parameters())  # eq 10
+    denoised_scale_2 = partial_odeint(model_stage_2, noise_gaussian_scale_2, current_t, adjoint_params=model_stage_2_parameters)  # eq 10
     assert len(denoised_scale_2) == 3, "should have 3 outputs"
     noise_gaussian_scale_2_t_small, noise_gaussian_scale_2_final = denoised_scale_2[1], denoised_scale_2[-1]
     noise_gaussian_scale_2_final_full_scale = up(up(noise_gaussian_scale_2_final))
@@ -79,15 +113,17 @@ def edify_image_sample_from_model(model, noise_gaussian_scale_0, class_sample):
     # generating the middle scale
     noised_image_scale_1 = up(noise_gaussian_scale_2_t_small) + (1 - TIME_SEG_SMALL)*(down(noise_gaussian_scale_0, 2) - up(down(noise_gaussian_scale_0, 4)))  # eq 11
     current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-    denoised_scale_1 = odeint(model_stage_1, noised_image_scale_1, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_1.func.parameters())  # eq 12
+    denoised_scale_1 = partial_odeint(model_stage_1, noised_image_scale_1, current_t, adjoint_params=model_stage_1_parameters)  # eq 12
     assert len(denoised_scale_1) == 3, "should have 3 outputs"
     noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
     noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
     return_images.append(noise_gaussian_scale_1_final_full_scale)
     noised_image_scale_0 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
     current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-    denoised_scale_0_final = odeint(model_stage_0, noised_image_scale_0, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_0.func.parameters())[-1]  # eq 14
+    denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
     return_images.append(denoised_scale_0_final)
+    if args.compute_nfe:
+        return torch.cat(return_images), model.nfe
     return torch.cat(return_images)
 
 
@@ -233,23 +269,22 @@ def train(args):
                         else:
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
-                        fake_sample_w_o_cfg = edify_image_sample_from_model(model, rand, class_sample)
-                        # if args.num_classes > 1:  # only open CFG when there are more than one class
-                        #     if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
-                        #         model_module = model.module
-                        #     else:
-                        #         model_module = model
-                        #     args.cfg_scale = 1.5  # open cfg
-                        #     rand = torch.cat([rand, rand], 0)
-                        #     y_null = torch.tensor([args.num_classes] * sample_num, device=device)
-                        #     class_sample = torch.cat([class_sample, y_null], 0)
-                        #     model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
-                        #     fake_sample_cfg = edify_image_sample_from_model(model_module, rand, model_kwargs, args)[-1]
-                        #     fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
-                        #     fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
-                        # else:
-                        #     fake_sample = fake_sample_w_o_cfg
-                        fake_sample = fake_sample_w_o_cfg
+                        fake_sample_w_o_cfg = edify_image_sample_from_model(model, rand, {"y": class_sample}, args)
+                        if args.num_classes > 1:  # only open CFG when there are more than one class
+                            if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+                                model_module = model.module
+                            else:
+                                model_module = model
+                            args.cfg_scale = 1.5  # open cfg
+                            rand = torch.cat([rand, rand], 0)
+                            y_null = torch.tensor([args.num_classes] * sample_num, device=device)
+                            class_sample = torch.cat([class_sample, y_null], 0)
+                            model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
+                            fake_sample_cfg = edify_image_sample_from_model(model_module, rand, model_kwargs, args)
+                            fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
+                            fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
+                        else:
+                            fake_sample = fake_sample_w_o_cfg
                         if args.image_space:
                             fake_image = fake_sample
                         else:
@@ -443,5 +478,12 @@ if __name__ == "__main__":
     parser.add_argument("--save_ckpt_every", type=int, default=25, help="save ckpt every x epochs")
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
 
+    # sampling arguments
+    parser.add_argument("--use_karras_samplers", action="store_true", default=False)
+    parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--method", type=str, default="dopri5", help="solver_method", choices=["dopri5", "dopri8", "adaptive_heun", "bosh3", "euler", "midpoint", "rk4", "heun", "multistep", "stochastic", "dpm"])
+    parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
+    parser.add_argument("--perturb", action="store_true", default=False)
     args = parser.parse_args()
     train(args)

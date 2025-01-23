@@ -301,6 +301,7 @@ DiT_models = {
 class MultiScaleUNetModel(nn.Module):
     def __init__(self, *args, **kwargs):
         super().__init__()
+        kwargs['num_classes'] = kwargs['num_classes'] + 1  # make label embedder larger than 1
         self.unet1 = UNetModel(*args, **kwargs)
         self.unet2 = UNetModel(*args, **kwargs)
         self.unet3 = UNetModel(*args, **kwargs)
@@ -320,6 +321,36 @@ class MultiScaleUNetModel(nn.Module):
             return self.unet2(timesteps, x, y, return_emb)
         elif scale_selector == 2:
             return self.unet3(timesteps, x, y, return_emb)
+    
+    def forward_with_cfg(self, timesteps, x, y=None, cfg_scale=1.0, scale_selector=None):
+        """
+        Apply the model to an input batch.
+
+        :param x: an [N x C x ...] Tensor of inputs.
+        :param timesteps: a 1-D batch of timesteps.
+        :param y: an [N] Tensor of labels, if class-conditional
+        """
+        assert scale_selector is not None, "scale_selector must be provided"
+        half = x[: len(x) // 2]
+        combined = torch.cat([half, half], dim=0)
+        if scale_selector == 0:
+            model_out = self.unet1(timesteps, combined, y)
+            in_channels = self.unet1.in_channels
+        elif scale_selector == 1:
+            model_out = self.unet2(timesteps, combined, y)
+            in_channels = self.unet2.in_channels
+        elif scale_selector == 2:
+            model_out = self.unet3(timesteps, combined, y)
+            in_channels = self.unet3.in_channels
+        # For exact reproducibility reasons, we apply classifier-free guidance on only
+        # three channels by default. The standard approach to cfg applies it to all channels.
+        # This can be done by uncommenting the following line and commenting-out the line following that.
+        eps, rest = model_out[:, : in_channels], model_out[:, in_channels :]
+        # eps, rest = model_out[:, :3], model_out[:, 3:]
+        cond_eps, uncond_eps = torch.split(eps, len(eps) // 2, dim=0)
+        half_eps = uncond_eps + cfg_scale * (cond_eps - uncond_eps)
+        eps = torch.cat([half_eps, half_eps], dim=0)
+        return torch.cat([eps, rest], dim=1)
 
 
 def get_flow_model(config):
