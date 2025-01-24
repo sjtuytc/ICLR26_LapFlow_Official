@@ -3,7 +3,7 @@
 ############################################################################################################
 # use run_sbatch_every_two_hours.sh to auto requeue jobs
 srun --time=4:00:00 --gres=gpu:H100:4 --partition=ice-gpu --cpus-per-task=4 --mem-per-cpu=6G --pty bash
-srun --time=2:00:00 --gres=gpu:H100:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty bash
+srun --time=2:00:00 --gres=gpu:H100:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty --exclude=atl1-1-03-012-8-0 bash
 
 # [train][Flow Matching][ImagenetFull][Dice-8GPUs]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12452 train_flow_latent.py --exp jan16_imagenet_dit_L2_LFM --run_id rpsrflu3\
@@ -25,6 +25,18 @@ accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_
     --lr 1e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1000 --label_dropout 0.1 \
     --save_content --save_content_every 100 \
+    --use_grad_checkpointing
+
+# [train][Edify Image DiT][Celeb][8GPUs]
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 8 \ 
+    --main_process_port 12414 dec25_train_edify_image_flow.py --exp B20_jan23_fix_edify_image \
+    --dataset celeba_256 --datadir ./data/celeba-lmdb \
+    --batch_size 32 --num_epoch 500 \
+    --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 1 \
     --use_grad_checkpointing
 
 # [train][Flow Matching DiT][Celeb][6GPUs]
