@@ -102,8 +102,10 @@ def sample_and_test(rank, gpu, args):
             map_location=device,
         )['model_dict']
     else:
+        model_path = "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id)
+        print("Loading model from", model_path)
         ckpt = torch.load(
-            "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
+            model_path,
             map_location=device,
         )   # use this to load pretrained official released ckpt
 
