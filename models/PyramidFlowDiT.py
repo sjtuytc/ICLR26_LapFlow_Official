@@ -155,14 +155,15 @@ class DiT(nn.Module):
         x = self.unpatchify(x)  # (N, out_channels, H, W)
         return x
 
-    def forward_with_cfg(self, t, x, y=None, cfg_scale=1.0, **kwargs):
+    def forward_with_cfg(self, t, x, y=None, cfg_scale=1.0, scale_selector=None, **kwargs):
         """
         Forward pass of DiT, but also batches the unconditional forward pass for classifier-free guidance.
         """
+        assert scale_selector is not None, "scale_selector must be provided"
         # https://github.com/openai/glide-text2im/blob/main/notebooks/text2im.ipynb
         half = x[: len(x) // 2]
         combined = torch.cat([half, half], dim=0)
-        model_out = self.forward(t, combined, y)
+        model_out = self.forward(t, combined, y, scale_selector=scale_selector)
         # For exact reproducibility reasons, we apply classifier-free guidance on only
         # three channels by default. The standard approach to cfg applies it to all channels.
         # This can be done by uncommenting the following line and commenting-out the line following that.
@@ -394,7 +395,7 @@ def create_network(config):
     else:
         largest_size = config.image_size // config.f  # 32
         return DiT_models[config.model_type](
-            img_resolution=[largest_size // 4, largest_size // 2, largest_size],
+            img_resolution=[largest_size, largest_size // 2, largest_size // 4],
             in_channels=config.num_in_channels,
             label_dropout=config.label_dropout,
             num_classes=config.num_classes,
