@@ -28,8 +28,7 @@ accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_
     --use_grad_checkpointing
 
 # [train][Edify Image DiT][Celeb][8GPUs]
-CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 8 \ 
-    --main_process_port 12414 dec25_train_edify_image_flow.py --exp B20_jan23_fix_edify_image \
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp B20_jan23_fix_edify_image --run_id paix6079 \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \

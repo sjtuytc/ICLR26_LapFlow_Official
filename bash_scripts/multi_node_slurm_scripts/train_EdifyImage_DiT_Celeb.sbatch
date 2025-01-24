@@ -8,6 +8,7 @@
 #SBATCH --output=./saved_info/2025-01-23/O-%x.%j
 #SBATCH --error=./saved_info/2025-01-23/E-%x.%j
 #SBATCH --nodes=2
+#SBATCH --exclude=atl1-1-03-012-8-0
 #SBATCH --ntasks-per-node=1          # crucial - only 1 task per dist per node!
 
 set -x -e
@@ -24,7 +25,7 @@ NODE_RANK=$SLURM_PROCID
 WORLD_SIZE=$(($GPUS_PER_NODE*$NNODES))
 
 CMD=" \
-    dec25_train_edify_image_flow.py --exp B20_jan23_fix_edify_image --run_id c4d0yb92 \
+    dec25_train_edify_image_flow.py --exp B20_jan23_fix_edify_image --run_id paix6079 \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \

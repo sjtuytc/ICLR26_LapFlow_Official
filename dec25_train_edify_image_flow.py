@@ -213,7 +213,11 @@ def train(args):
         if not args.close_wandb:
             date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
             experiment_name = date_string + "_" + args.exp
-            init_kwargs = {"wandb": {"name": experiment_name}}
+            wandb_options = {"name": experiment_name}
+            if args.run_id:
+                wandb_options['id'] = args.run_id
+                wandb_options['resume'] = "must"
+            init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
 
@@ -446,6 +450,7 @@ if __name__ == "__main__":
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
 
     # training
+    parser.add_argument("--run_id", type=str, default="")
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
     parser.add_argument("--dataset", default="cifar10", help="name of dataset")
     parser.add_argument("--datadir", default="./data")
