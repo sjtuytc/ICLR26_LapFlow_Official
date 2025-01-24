@@ -272,7 +272,10 @@ def train(args):
                         sample_num = 4
                         rand = torch.randn_like(z_1_data)[:sample_num]
                         if y is not None:
-                            class_sample = torch.arange(0, sample_num).to(device)
+                            if sample_num > args.num_classes: # used in Celeb
+                                class_sample = torch.randint(0, args.num_classes, size=(sample_num,), device=device)
+                            else:
+                                class_sample = torch.arange(0, sample_num).to(device)
                         else:
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
