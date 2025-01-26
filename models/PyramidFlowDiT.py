@@ -23,7 +23,6 @@ class DiT(nn.Module):
     """
     Diffusion model with a Transformer backbone.
     """
-
     def __init__(
         self,
         img_resolution=32,
