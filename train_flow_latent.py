@@ -7,6 +7,7 @@
 
 import argparse
 import os
+import hashlib
 import shutil
 from functools import partial
 from time import time
@@ -32,6 +33,11 @@ from collections import OrderedDict
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
+
+
+def generate_run_id(exp_name):
+    # https://stackoverflow.com/questions/16008670/how-to-hash-a-string-into-8-digits
+    return str(int(hashlib.sha256(exp_name.encode('utf-8')).hexdigest(), 16) % 10 ** 8)
 
 
 def get_running_mean(report_dict, loss_name, loss_value, running_mean_factor=0.99):
@@ -133,8 +139,8 @@ def train(args):
             experiment_name = date_string + "_" + args.exp
             wandb_options = {"name": experiment_name}
             if args.run_id:
-                wandb_options['id'] = args.run_id
-                wandb_options['resume'] = "must"
+                wandb_options['id'] = generate_run_id(args.exp)
+                wandb_options['resume'] = "allow"
             init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)

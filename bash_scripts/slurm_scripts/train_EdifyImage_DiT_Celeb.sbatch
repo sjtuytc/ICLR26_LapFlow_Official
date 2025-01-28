@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=multinode_EdifyImage
 #SBATCH --time=2:00:00                 # Time limit (hh:mm:ss)
-#SBATCH --gres=gpu:H100:8              # Request 8 H100 GPUs
+#SBATCH --gres=gpu:H200:8              # Request 8 H100 GPUs
 #SBATCH --partition=coe-gpu            # Specify the partition
 #SBATCH --cpus-per-task=16              # Request 8 CPU cores per task
 #SBATCH --mem-per-cpu=32G              # Allocate 32 GB per CPU core
@@ -14,13 +14,22 @@ echo "Starting job on $(hostname)"
 echo "SLURM Job ID: $SLURM_JOB_ID"
 
 # Execute the training command
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12444 dec25_train_edify_image_flow.py --exp B20p_jan23_fix_edify_image --run_id knnaw7um \
+# accelerate launch --multi_gpu --num_processes 8 --main_process_port 12444 dec25_train_edify_image_flow.py --exp B20p_jan23_fix_edify_image --run_id knnaw7um \
+#     --dataset celeba_256 --datadir ./data/celeba-lmdb \
+#     --batch_size 32 --num_epoch 500 \
+#     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+#     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+#     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
+#     --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
+#     --save_content --save_content_every 1
+
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp C1Bmoreff_jan27_two_level_model \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
-    --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1
+    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 1 --image_space --num_levels 2
 
 echo "Job completed."

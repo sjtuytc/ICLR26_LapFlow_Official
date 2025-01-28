@@ -36,13 +36,13 @@ accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_
     --use_grad_checkpointing
 
 # [train][Edify Image DiT - Two Levels][Celeb][8GPUs]
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp C1_jan27_two_level_model \
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp C1Bmore_jan27_two_level_model \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
+    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1 --image_space --num_levels 2
 
 # [train][Edify Image DiT][Celeb][8GPUs]

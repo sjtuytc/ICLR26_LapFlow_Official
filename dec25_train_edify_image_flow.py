@@ -8,6 +8,7 @@
 import argparse
 import os
 import shutil
+import hashlib
 from functools import partial
 from time import time
 import datetime
@@ -23,7 +24,7 @@ from datasets_prep import get_dataset
 from EMA import EMA
 from models.PyramidFlowDiT import create_network
 from torchdiffeq import odeint_adjoint as odeint
-from train_flow_latent import get_weight
+from train_flow_latent import get_weight, generate_run_id
 from torch import nn
 
 # faster training
@@ -114,7 +115,7 @@ def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, a
         assert len(denoised_scale_1) == 3, "should have 3 outputs"
         return_images.append(up(denoised_scale_1[-1]))
         # generating the largest scale
-        noised_image_scale_0 = up(denoised_scale_1[0]) + (1 - TIME_SEG_SMALL)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
+        noised_image_scale_0 = up(denoised_scale_1[1]) + (1 - TIME_SEG_SMALL)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
         current_t = torch.tensor([TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
         denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
         return_images.append(denoised_scale_0_final)
@@ -245,9 +246,8 @@ def train(args):
             date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
             experiment_name = date_string + "_" + args.exp
             wandb_options = {"name": experiment_name}
-            if args.run_id:
-                wandb_options['id'] = args.run_id
-                wandb_options['resume'] = "must"
+            wandb_options['id'] = generate_run_id(args.exp)
+            wandb_options['resume'] = "allow"
             init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
