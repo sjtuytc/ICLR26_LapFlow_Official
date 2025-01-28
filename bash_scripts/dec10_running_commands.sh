@@ -35,6 +35,16 @@ accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_
     --save_content --save_content_every 100 \
     --use_grad_checkpointing
 
+# [train][Edify Image DiT - Two Levels][Celeb][8GPUs]
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp C1_jan27_two_level_model \
+    --dataset celeba_256 --datadir ./data/celeba-lmdb \
+    --batch_size 32 --num_epoch 500 \
+    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 1 --image_space --num_levels 2
+
 # [train][Edify Image DiT][Celeb][8GPUs]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp B20p_jan23_fix_edify_image --run_id knnaw7um \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
@@ -117,13 +127,13 @@ CUDA_VISIBLE_DEVICES=5 python train_flow_latent.py --exp B12_dec19_baseline_cifa
     --save_content --save_content_every 10 --image_space
 
 # [test][Flow Matching-DiT][cifar10]
-CUDA_VISIBLE_DEVICES=6 python test_flow_latent.py --exp B12_dec19_baseline_cifar10 \
-        --dataset cifar10 --batch_size 100 --epoch_id 875 \
+CUDA_VISIBLE_DEVICES=3,4,5,6,7 python test_flow_latent.py --exp B12_dec19_baseline_cifar10 \
+        --dataset cifar10 --batch_size 100 --epoch_id -1 \
         --image_size 256 --f 8 --num_in_channels 3 --num_out_channels 4 \
         --nf 256 --num_res_blocks 2 \
-        --master_port 12004 --num_process_per_node 1 \
+        --master_port 12004 --num_process_per_node 5 \
         --method dopri5 --num_steps 0 \
-        --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space --cfg_scale 1.5
+        --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 50000 --image_space
 
 # [train][Flow Matching-UNet][cifar10][1GPU]
 CUDA_VISIBLE_DEVICES=1 python train_flow_latent.py --exp B17_jan5_FM_UNet_cifar10 \
@@ -230,7 +240,6 @@ CUDA_VISIBLE_DEVICES=3 python dec28_test_edify_image_flow.py --exp B16v7_dec27_e
         --master_port 12004 --num_process_per_node 1 \
         --method dopri5 --num_steps 0 \
         --model_type DiT-B/2 --num_classes 11 --label_dropout 0. --compute_fid --n_sample 500 --image_space
-
 
 # [test][baseline][imagenet-full][single-gpu]
 CUDA_VISIBLE_DEVICES=7 python test_flow_latent.py --exp imnet_f8_ditb2 \

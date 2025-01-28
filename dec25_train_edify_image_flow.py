@@ -23,7 +23,7 @@ from datasets_prep import get_dataset
 from EMA import EMA
 from models.PyramidFlowDiT import create_network
 from torchdiffeq import odeint_adjoint as odeint
-from train_flow_latent import get_running_mean, copy_source, get_weight
+from train_flow_latent import get_weight
 from torch import nn
 
 # faster training
@@ -50,15 +50,21 @@ class NFECount(nn.Module):
         return self.model(t, x, *args, **kwargs)
 
 
-def generate_laplacian_pyramid(max_res_data, disable_residual=False):
+def generate_laplacian_pyramid(max_res_data, num_levels, disable_residual=False, ):
     if disable_residual: # not supported
         laplacian_data = [max_res_data, down(max_res_data), down(down(max_res_data))]
+        raise RuntimeError("Not supported")
     else:
-        # only support 3 scales for now
-        x2 = down(down(max_res_data, 2), 2) # smallest scale # 1a
-        x1 = down(max_res_data, 2) - up(x2) # 1b
-        x0 = max_res_data - up(down(max_res_data, 2)) # 1c
-        laplacian_data = [x0, x1, x2]
+        if num_levels == 2:
+            x1 = down(max_res_data, 2) # smallest scale # 1a
+            x0 = max_res_data - up(down(max_res_data, 2)) # 1b
+            laplacian_data = [x0, x1]
+        else:
+            # only support 3 scales for now
+            x2 = down(down(max_res_data, 2), 2) # smallest scale # 1a
+            x1 = down(max_res_data, 2) - up(x2) # 1b
+            x0 = max_res_data - up(down(max_res_data, 2)) # 1c
+            laplacian_data = [x0, x1, x2]
     return laplacian_data # List of tensors, ordered min_res to max_res
 
 
@@ -98,30 +104,45 @@ def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, a
     partial_odeint = partial(odeint, method=args.method, options=options, atol=args.atol, rtol=args.rtol,
                             adjoint_method=args.method, adjoint_atol=args.atol, adjoint_rtol=args.rtol)
     return_images = []
-    # prepare models
-    model_stage_2, model_stage_2_parameters = get_denoiser_by_scale(scale_selector=2)
-    model_stage_1, model_stage_1_parameters = get_denoiser_by_scale(scale_selector=1)
-    model_stage_0, model_stage_0_parameters = get_denoiser_by_scale(scale_selector=0)
-    # generating the lowest scale
-    current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-    noise_gaussian_scale_2 = down(noise_gaussian_scale_0, 4)
-    denoised_scale_2 = partial_odeint(model_stage_2, noise_gaussian_scale_2, current_t, adjoint_params=model_stage_2_parameters)  # eq 10
-    assert len(denoised_scale_2) == 3, "should have 3 outputs"
-    noise_gaussian_scale_2_t_small, noise_gaussian_scale_2_final = denoised_scale_2[1], denoised_scale_2[-1]
-    noise_gaussian_scale_2_final_full_scale = up(up(noise_gaussian_scale_2_final))
-    return_images.append(noise_gaussian_scale_2_final_full_scale)  # this should be clean lowest scale images
-    # generating the middle scale
-    noised_image_scale_1 = up(noise_gaussian_scale_2_t_small) + (1 - TIME_SEG_SMALL)*(down(noise_gaussian_scale_0, 2) - up(down(noise_gaussian_scale_0, 4)))  # eq 11
-    current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-    denoised_scale_1 = partial_odeint(model_stage_1, noised_image_scale_1, current_t, adjoint_params=model_stage_1_parameters)  # eq 12
-    assert len(denoised_scale_1) == 3, "should have 3 outputs"
-    noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
-    noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
-    return_images.append(noise_gaussian_scale_1_final_full_scale)
-    noised_image_scale_0 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
-    current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-    denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
-    return_images.append(denoised_scale_0_final)
+    if args.num_levels == 2:
+        model_stage_1, model_stage_1_parameters = get_denoiser_by_scale(scale_selector=1)
+        model_stage_0, model_stage_0_parameters = get_denoiser_by_scale(scale_selector=0)
+        # generating the lowest scale
+        current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        noise_gaussian_scale_1 = down(noise_gaussian_scale_0, 2)
+        denoised_scale_1 = partial_odeint(model_stage_1, noise_gaussian_scale_1, current_t, adjoint_params=model_stage_1_parameters)  # eq 10
+        assert len(denoised_scale_1) == 3, "should have 3 outputs"
+        return_images.append(up(denoised_scale_1[-1]))
+        # generating the largest scale
+        noised_image_scale_0 = up(denoised_scale_1[0]) + (1 - TIME_SEG_SMALL)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
+        current_t = torch.tensor([TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
+        return_images.append(denoised_scale_0_final)
+    else:
+        # prepare models
+        model_stage_2, model_stage_2_parameters = get_denoiser_by_scale(scale_selector=2)
+        model_stage_1, model_stage_1_parameters = get_denoiser_by_scale(scale_selector=1)
+        model_stage_0, model_stage_0_parameters = get_denoiser_by_scale(scale_selector=0)
+        # generating the lowest scale
+        current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        noise_gaussian_scale_2 = down(noise_gaussian_scale_0, 4)
+        denoised_scale_2 = partial_odeint(model_stage_2, noise_gaussian_scale_2, current_t, adjoint_params=model_stage_2_parameters)  # eq 10
+        assert len(denoised_scale_2) == 3, "should have 3 outputs"
+        noise_gaussian_scale_2_t_small, noise_gaussian_scale_2_final = denoised_scale_2[1], denoised_scale_2[-1]
+        noise_gaussian_scale_2_final_full_scale = up(up(noise_gaussian_scale_2_final))
+        return_images.append(noise_gaussian_scale_2_final_full_scale)  # this should be clean lowest scale images
+        # generating the middle scale
+        noised_image_scale_1 = up(noise_gaussian_scale_2_t_small) + (1 - TIME_SEG_SMALL)*(down(noise_gaussian_scale_0, 2) - up(down(noise_gaussian_scale_0, 4)))  # eq 11
+        current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        denoised_scale_1 = partial_odeint(model_stage_1, noised_image_scale_1, current_t, adjoint_params=model_stage_1_parameters)  # eq 12
+        assert len(denoised_scale_1) == 3, "should have 3 outputs"
+        noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
+        noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
+        return_images.append(noise_gaussian_scale_1_final_full_scale)
+        noised_image_scale_0 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
+        current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
+        return_images.append(denoised_scale_0_final)
     if args.compute_nfe:
         return torch.cat(return_images), model.nfe
     if largest_only:
@@ -130,24 +151,34 @@ def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, a
         return torch.cat(return_images)
 
 
-def generate_xt_and_u(z_1_data, t, scale_selector):
+def generate_xt_and_u(z_1_data, t, scale_selector, num_levels):
     # take in the data and t
     # 0 is real noise, 1 is real data
-    assert scale_selector in [0, 1, 2], "scale selector should be 0, 1, 2"
-    z_1_all_scales = generate_laplacian_pyramid(z_1_data)
-    if scale_selector == 2:
-        z_0_noise = down(torch.randn_like(z_1_data), 4)
-        mu_k_x_1_data = t * z_1_all_scales[2]  # eq 3.1
-        d_mu_k_dt = z_1_all_scales[2]
-    elif scale_selector == 1:
-        z_0_noise = down(torch.randn_like(z_1_data), 2)
-        mu_k_x_1_data = (t - TIME_SEG_SMALL) / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + t * up(z_1_all_scales[2])  # eq 3.2
-        d_mu_k_dt = 1 / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + up(z_1_all_scales[2])
-    else:  # scale_selector = 0
-        z_0_noise = torch.randn_like(z_1_data)
-        mu_k_x_1_data = (t - TIME_SEG_SMALL) / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + t * up(z_1_all_scales[2])
-        mu_k_x_1_data =  (t - TIME_SEG_LARGE) / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + up(mu_k_x_1_data)  # eq 3.3
-        d_mu_k_dt = 1 / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + 1 / (1 - TIME_SEG_SMALL) * up(z_1_all_scales[1]) + up(up(z_1_all_scales[2]))
+    assert scale_selector in [0, 1, 2], "scale selector should be 0, 1, or 2"
+    z_1_all_scales = generate_laplacian_pyramid(z_1_data, num_levels)
+    if num_levels == 2:
+        if scale_selector == 1:
+            z_0_noise = down(torch.randn_like(z_1_data), 2)
+            mu_k_x_1_data = t * z_1_all_scales[1]  # eq 3.1
+            d_mu_k_dt = z_1_all_scales[1]
+        else:  # scale_selector = 0
+            z_0_noise = torch.randn_like(z_1_data)
+            mu_k_x_1_data = (t - TIME_SEG_SMALL) / (1 - TIME_SEG_SMALL) * z_1_all_scales[0] + t * up(z_1_all_scales[1])
+            d_mu_k_dt = 1 / (1 - TIME_SEG_SMALL) * z_1_all_scales[0] + up(z_1_all_scales[1])
+    else:
+        if scale_selector == 2:
+            z_0_noise = down(torch.randn_like(z_1_data), 4)
+            mu_k_x_1_data = t * z_1_all_scales[2]  # eq 3.1
+            d_mu_k_dt = z_1_all_scales[2]
+        elif scale_selector == 1:
+            z_0_noise = down(torch.randn_like(z_1_data), 2)
+            mu_k_x_1_data = (t - TIME_SEG_SMALL) / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + t * up(z_1_all_scales[2])  # eq 3.2
+            d_mu_k_dt = 1 / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + up(z_1_all_scales[2])
+        else:  # scale_selector = 0
+            z_0_noise = torch.randn_like(z_1_data)
+            mu_k_x_1_data = (t - TIME_SEG_SMALL) / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + t * up(z_1_all_scales[2])
+            mu_k_x_1_data =  (t - TIME_SEG_LARGE) / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + up(mu_k_x_1_data)  # eq 3.3
+            d_mu_k_dt = 1 / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + 1 / (1 - TIME_SEG_SMALL) * up(z_1_all_scales[1]) + up(up(z_1_all_scales[2]))
     x_t = (1 - t) * z_0_noise + mu_k_x_1_data  # eq 7
     u = - z_0_noise + d_mu_k_dt  # eq 8
     return u, x_t
@@ -285,6 +316,7 @@ def train(args):
                                 model_module = model.module
                             else:
                                 model_module = model
+                            # TODO: set label_dropout here?
                             args.cfg_scale = 1.5  # open cfg
                             rand = torch.cat([rand, rand], 0)
                             y_null = torch.tensor([args.num_classes] * sample_num, device=device)
@@ -332,15 +364,22 @@ def train(args):
 
             # sample t
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
-            scale_selector = torch.randint(0, 3, size=(1,), generator=random_generator, device=device).item()
-            if scale_selector == 0:  # largest scale
-                t = TIME_SEG_LARGE + t * (1 - TIME_SEG_LARGE)  # [0.67, 1] 
-            elif scale_selector == 1:
-                t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL) # [0.33, 1]
+            if args.num_levels == 2:
+                scale_selector = torch.randint(0, 2, size=(1,), generator=random_generator, device=device).item()
+                if scale_selector == 0:
+                    t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
+                else:
+                    t = t
             else:
-                t = t  # [0, 1]
+                scale_selector = torch.randint(0, 3, size=(1,), generator=random_generator, device=device).item()
+                if scale_selector == 0:  # largest scale
+                    t = TIME_SEG_LARGE + t * (1 - TIME_SEG_LARGE)  # [0.67, 1] 
+                elif scale_selector == 1:
+                    t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL) # [0.33, 1]
+                else:
+                    t = t  # [0, 1]
             t = t.view(-1, 1, 1, 1)
-            u, x_t = generate_xt_and_u(z_1_data, t, scale_selector)
+            u, x_t = generate_xt_and_u(z_1_data, t, scale_selector, num_levels=args.num_levels)
             # estimate velocity
             v = model(t.squeeze(), x_t, y, scale_selector)
             loss = F.mse_loss(v, u)
@@ -399,6 +438,7 @@ if __name__ == "__main__":
         help="downsample rate of input image by the autoencoder",
     )
     parser.add_argument("--scale_factor", type=float, default=0.18215, help="size of image")
+    parser.add_argument("--num_levels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--nf", type=int, default=256, help="channel of model")
@@ -476,7 +516,6 @@ if __name__ == "__main__":
 
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
     parser.add_argument("--ema_decay", type=float, default=0.9999, help="decay rate for EMA")
-
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)

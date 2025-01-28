@@ -55,7 +55,7 @@ class DiT(nn.Module):
             nn.Parameter(torch.zeros(1, num_patch, hidden_size), requires_grad=False)
             for num_patch in num_patches
         ])
-
+        # will have a redundant model for num_levels = 2
         self.blocks_0 = nn.ModuleList([DiTBlock(hidden_size, num_heads, mlp_ratio=mlp_ratio) for _ in range(depth)])
         self.blocks_1 = nn.ModuleList([DiTBlock(hidden_size, num_heads, mlp_ratio=mlp_ratio) for _ in range(depth)])
         self.blocks_2 = nn.ModuleList([DiTBlock(hidden_size, num_heads, mlp_ratio=mlp_ratio) for _ in range(depth)])
@@ -392,9 +392,13 @@ def create_network(config):
     if "MultiScale" in config.model_type:
         raise RuntimeError("MultiScale DiT models are not supported in this snippet.")
     else:
-        largest_size = config.image_size // config.f  # 32
+        largest_size = config.image_size // config.f  # 32 for latent
+        if config.num_levels == 2:
+            image_resolution = [largest_size, largest_size // 2]
+        else:
+            image_resolution = [largest_size, largest_size // 2, largest_size // 4]
         return DiT_models[config.model_type](
-            img_resolution=[largest_size, largest_size // 2, largest_size // 4],
+            img_resolution=image_resolution,
             in_channels=config.num_in_channels,
             label_dropout=config.label_dropout,
             num_classes=config.num_classes,
