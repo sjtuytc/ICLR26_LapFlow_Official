@@ -43,6 +43,7 @@ old_baselines/Pyramid-Flow/pretrained_models/*
 old_baselines/Pyramid-Flow/results/*
 old_baselines/Pyramid-Flow/wandb/*
 old_baselines/Pyramid-Flow/wandb
+old_baselines/SiT
 
 saved_info
 __pycache__/
