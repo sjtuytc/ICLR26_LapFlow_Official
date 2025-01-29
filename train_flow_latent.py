@@ -136,9 +136,8 @@ def train(args):
             OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
         if not args.close_wandb:
             wandb_options = {"name": args.exp}
-            if args.run_id:
-                wandb_options['id'] = generate_run_id(args.exp)
-                wandb_options['resume'] = "allow"
+            wandb_options['id'] = generate_run_id(args.exp)
+            wandb_options['resume'] = "allow"
             init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
