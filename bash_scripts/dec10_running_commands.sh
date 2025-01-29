@@ -35,6 +35,26 @@ accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_
     --save_content --save_content_every 100 \
     --use_grad_checkpointing
 
+# [Overfit Exp Only][Edify Image DiT - Two Levels][Celeb][1GPU]
+CUDA_VISIBLE_DEVICES=7 python dec25_train_edify_image_flow.py --exp Overfit_jan27_two_level_model \
+    --dataset celeba_256 --datadir ./data/celeba-lmdb \
+    --batch_size 8 --num_epoch 1500 \
+    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 1 --image_space --num_levels 2 --overfit_exp
+
+# [Overfit Exp Only][LFM - Two Levels][Celeb][1GPU]
+CUDA_VISIBLE_DEVICES=6 python train_flow_latent.py --exp dec27_imagenetfull_LFM \
+    --dataset celeba_256 --datadir ./data/imagenet/train \
+    --batch_size 200 --num_epoch 5000 --label_dim 1000 \
+    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 1 --image_space --overfit_exp
+
 # [train][Edify Image DiT - Two Levels][Celeb][8GPUs]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp C1Bmore_jan27_two_level_model \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \

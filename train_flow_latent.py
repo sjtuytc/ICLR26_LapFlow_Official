@@ -95,7 +95,7 @@ def train(args):
     data_loader = torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=True,
+        shuffle=not args.overfit_exp,
         num_workers=4,
         pin_memory=True,
         drop_last=True,
@@ -291,7 +291,8 @@ def train(args):
                     # Reset monitoring variables:
                     log_steps = 0
                     start_time = time()
-
+            if args.overfit_exp:
+                break
         if not args.no_lr_decay:
             scheduler.step()
 
@@ -379,6 +380,7 @@ if __name__ == "__main__":
     parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
     parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
+    parser.add_argument("--overfit_exp", action="store_true", default=False)
 
     # training
     parser.add_argument("--run_id", type=str, default="")
