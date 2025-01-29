@@ -243,9 +243,7 @@ def train(args):
             config_dict = vars(args)
             OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
         if not args.close_wandb:
-            date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
-            experiment_name = date_string + "_" + args.exp
-            wandb_options = {"name": experiment_name}
+            wandb_options = {"name": args.exp}
             wandb_options['id'] = generate_run_id(args.exp)
             wandb_options['resume'] = "allow"
             init_kwargs = {"wandb": wandb_options}

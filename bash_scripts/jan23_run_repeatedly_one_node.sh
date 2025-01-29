@@ -1,7 +1,8 @@
 #!/bin/bash
 
 # Path to your SLURM script
-SBATCH_SCRIPT="bash_scripts/slurm_scripts/train_EdifyImage_DiT_Celeb.sbatch"
+# SBATCH_SCRIPT="bash_scripts/slurm_scripts/train_EdifyImage_DiT_Celeb.sbatch"
+SBATCH_SCRIPT="bash_scripts/slurm_scripts/train_LFM_DiT_Celeb_single_node.sbatch"
 # SBATCH_SCRIPT="bash_scripts/jan16_imagenet_LFM_DiT_L.sbatch"
 # SBATCH_SCRIPT="bash_scripts/multi_node_slurm_scripts/train_LFM_DiT_Celeb.sbatch"
 # SBATCH_SCRIPT="bash_scripts/jan16_multi_node_slurm_script.sbatch"
