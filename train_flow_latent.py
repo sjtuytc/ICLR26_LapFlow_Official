@@ -135,9 +135,7 @@ def train(args):
             config_dict = vars(args)
             OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
         if not args.close_wandb:
-            date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
-            experiment_name = date_string + "_" + args.exp
-            wandb_options = {"name": experiment_name}
+            wandb_options = {"name": args.exp}
             if args.run_id:
                 wandb_options['id'] = generate_run_id(args.exp)
                 wandb_options['resume'] = "allow"
@@ -204,7 +202,7 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        sample_num = min([8, len(y)])
+                        sample_num = min([4, len(y)])
                         rand = torch.randn_like(z_0)[:sample_num]
                         if y is not None:
                             class_sample = y[:sample_num]
