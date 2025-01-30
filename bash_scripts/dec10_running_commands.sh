@@ -3,7 +3,7 @@
 ############################################################################################################
 # use run_sbatch_every_two_hours.sh to auto requeue jobs
 srun --time=4:00:00 --gres=gpu:H100:4 --partition=ice-gpu --cpus-per-task=4 --mem-per-cpu=6G --pty bash
-srun --time=2:00:00 --gres=gpu:H100:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty --exclude=atl1-1-03-012-8-0 bash
+srun --time=2:00:00 --gres=gpu:H200:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty --exclude=atl1-1-03-012-8-0 bash
 
 # [train][SiT][ImagenetFull][Dice-8GPUs-H200]
 export WANDB_KEY="05f0a1690d6802d6714bfe7d8aea302e690f7c27"
@@ -65,6 +65,15 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_
     --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1 --image_space --num_levels 2
 
+# [test][Edify Image DiT - Two Levels][Celeb][8GPUs][Note n_sample is important]
+python dec28_test_edify_image_flow.py --exp C1Bmore_jan27_two_level_model \
+        --dataset celeba_256 --batch_size 64 \
+        --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
+        --nf 256 --num_res_blocks 2 --ch_mult 1 2 3 4\
+        --master_port 13324 --num_process_per_node 8 \
+        --method dopri5 --num_steps 50 --attn_resolution 16 8 4 \
+        --model_type DiT-B/2 --num_classes 1 --label_dropout 0. --compute_fid --n_sample 500 --image_space --cfg_scale 1.0 --epoch_id -1 --num_levels 2
+
 # [train][Edify Image DiT][Celeb][8GPUs]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp B20p_jan23_fix_edify_image --run_id knnaw7um \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
@@ -74,17 +83,6 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1
-
-# [train][Edify Image DiT][Celeb][1GPU]
-python dec25_train_edify_image_flow.py --exp B20_jan23_fix_edify_image \
-    --dataset celeba_256 --datadir ./data/celeba-lmdb \
-    --batch_size 32 --num_epoch 500 \
-    --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
-    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
-    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1 \
-    --use_grad_checkpointing
 
 # [train][Flow Matching DiT][Celeb][6GPUs]
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12414 train_flow_latent.py --exp jan21_celeb_baseline \
@@ -97,14 +95,14 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_process
     --save_content --save_content_every 1 \
     --use_grad_checkpointing
 
-# [test][LFM DiT][Celeb][8 GPUs]
-python test_flow_latent.py --exp jan21_celeb_baseline \
-        --dataset celeba_256 --batch_size 32 --epoch_id 475 \
-        --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+# [test][LFM DiT][Celeb 128][8 GPUs]
+python test_flow_latent.py --exp C2BaselineF_jan28_LFM \
+        --dataset celeba_256 --batch_size 64 --epoch_id 475 \
+        --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 --image_space\
         --nf 256 --num_res_blocks 2 \
         --master_port 12421 \
         --method dopri5 --num_steps 0 \
-        --model_type DiT-L/2 --num_classes 1 --label_dropout 0. --compute_fid --num_process_per_node 8 --cfg_scale 1.0 --real_img_dir ./pytorch_fid/celebahq_stat.npy
+        --model_type DiT-B/2 --num_classes 1 --label_dropout 0. --compute_fid --num_process_per_node 8 --cfg_scale 1.0 --n_sample 500
 
 # [train][Flow Matching][ImagenetFull][6GPUs], EMA not implemented yet
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12452 train_flow_latent.py --exp jan21_imagenet_full_LFM_retrain \

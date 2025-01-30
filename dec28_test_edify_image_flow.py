@@ -20,9 +20,8 @@ from sampler.karras_sample import karras_sample
 from sampler.random_util import get_generator
 from torch import nn
 from torch.multiprocessing import Process
-from torchdiffeq import odeint_adjoint as odeint
 from tqdm import tqdm
-from dec25_train_edify_image_flow import down, up, TIME_SEG_LARGE, TIME_SEG_SMALL, edify_image_sample_from_model
+from sampler.edify_image_sample import *
 
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
@@ -384,6 +383,7 @@ if __name__ == "__main__":
     parser.add_argument("--local_rank", type=int, default=0, help="rank of process in the node")
     parser.add_argument("--master_address", type=str, default="127.0.0.1", help="address for master")
     parser.add_argument("--master_port", type=str, default="6000", help="port for master")
+    parser.add_argument("--num_levels", type=int, default=3, help="in channel image")
 
     args = parser.parse_args()
     args.world_size = args.num_proc_node * args.num_process_per_node
