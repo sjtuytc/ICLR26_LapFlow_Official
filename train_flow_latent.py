@@ -288,8 +288,6 @@ def train(args):
                     # Reset monitoring variables:
                     log_steps = 0
                     start_time = time()
-            if args.overfit_exp:
-                break
         if not args.no_lr_decay:
             scheduler.step()
 
