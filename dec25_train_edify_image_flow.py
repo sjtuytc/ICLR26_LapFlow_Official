@@ -156,8 +156,16 @@ def train(args):
     log_steps = 0
     report_dict = {}
     start_time = time()
+    
+    if args.overfit_exp:
+        x_overfit, y_overfit = next(iter(data_loader))
+        x_overfit = x_overfit[0].repeat(batch_size, 1, 1, 1)
+        y_overfit = y_overfit[0].repeat(batch_size)
+
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
+            if args.overfit_exp:
+                x, y = x_overfit, y_overfit
             x_1_data = x.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
             model.zero_grad()
@@ -280,9 +288,6 @@ def train(args):
                     )
                     # Reset monitoring variables:
                     log_steps = 0
-                    start_time = time()
-            if args.overfit_exp:
-                break
         if not args.no_lr_decay:
             scheduler.step()
 
