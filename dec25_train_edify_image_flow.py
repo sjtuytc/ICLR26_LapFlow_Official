@@ -235,12 +235,18 @@ def train(args):
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
 
             # sample t
+            t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
             if args.num_levels == 2:
                 scale_selector = torch.randint(0, 2, size=(1,), generator=random_generator, device=device).item()
-                if scale_selector == 0:
-                    t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
-                else:
+                if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
+                    if t_schedule == "linear":
+                        t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
+                    elif t_schedule == "log":
+                        t =  TIME_SEG_SMALL * ((1 / TIME_SEG_SMALL) ** t)
+                    else:
+                        assert NotImplementedError("Not supported schedulers")
+                else: # small res trained throughout the [0, 1]
                     t = t
             else:
                 scale_selector = torch.randint(0, 3, size=(1,), generator=random_generator, device=device).item()
