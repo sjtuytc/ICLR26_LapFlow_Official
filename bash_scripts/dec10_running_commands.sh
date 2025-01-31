@@ -84,6 +84,17 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_
     --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1
 
+# [train][Flow Matching DiT][Celeb][8GPUs]
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp C6_DiT_64_res \
+    --dataset celeba_256 --datadir ./data/celeba-lmdb \
+    --batch_size 32 --num_epoch 500 \
+    --image_size 64 --f 1 --num_in_channels 3 --num_out_channels 3 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 1 \
+    --use_grad_checkpointing --image_space
+
 # [train][Flow Matching DiT][Celeb][6GPUs]
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 6 --main_process_port 12414 train_flow_latent.py --exp jan21_celeb_baseline \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
