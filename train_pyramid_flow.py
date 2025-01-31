@@ -1,0 +1,405 @@
+# ---------------------------------------------------------------
+# Copyright (c) 2022, NVIDIA CORPORATION. All rights reserved.
+#
+# This work is licensed under the NVIDIA Source Code License
+# for Denoising Diffusion GAN. To view a copy of this license, see the LICENSE file.
+# ---------------------------------------------------------------
+
+import argparse
+import os
+import hashlib
+from time import time
+import torch
+from omegaconf import OmegaConf
+import wandb
+import torch.nn.functional as F
+import torch.optim as optim
+import torchvision
+from accelerate import Accelerator
+from accelerate.utils import set_seed
+from datasets_prep import get_dataset
+from EMA import EMA
+from copy import deepcopy
+from models.PyramidFlowDiT import create_network
+import torch.distributed as dist
+from test_flow_latent import sample_from_model
+from diffusers.models import AutoencoderKL
+from collections import OrderedDict
+from multiscale_utils.sampling_utils import DataSampler
+
+# faster training
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
+
+
+def generate_run_id(exp_name):
+    # https://stackoverflow.com/questions/16008670/how-to-hash-a-string-into-8-digits
+    return str(int(hashlib.sha256(exp_name.encode('utf-8')).hexdigest(), 16) % 10 ** 8)
+ 
+def requires_grad(model, flag=True):
+    """
+    Set requires_grad flag for all parameters in a model.
+    """
+    for p in model.parameters():
+        p.requires_grad = flag
+ 
+
+@torch.no_grad()
+def update_ema(ema_model, model, decay=0.9999):
+    """
+    Step the EMA model towards the current model.
+    """
+    ema_params = OrderedDict(ema_model.named_parameters())
+    model_params = OrderedDict(model.named_parameters())
+ 
+    for name, param in model_params.items():
+        # TODO: Consider applying only to params that require_grad to avoid small numerical changes of pos_embed
+        ema_params[name].mul_(decay).add_(param.data, alpha=1 - decay)
+
+# %%
+def train(args):
+    assert torch.cuda.is_available(), "Training currently requires at least one GPU."
+    # Setup accelerator:
+    additional_kwargs = {}
+    if not args.close_wandb:
+        accelerator = Accelerator(log_with="wandb", **additional_kwargs)
+    else:
+        accelerator = Accelerator(**additional_kwargs)
+    device = accelerator.device
+    dtype = torch.float32
+    set_seed(args.seed + accelerator.process_index)
+
+    batch_size = args.batch_size
+    start_times = args.start_times
+    num_stages = len(start_times)
+
+    dataset = get_dataset(args)
+    data_loader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=not args.overfit_exp,
+        num_workers=4,
+        pin_memory=True,
+        drop_last=True,
+    )
+    
+    args.num_levels = num_stages
+    model = create_network(args).to(device, dtype=dtype)
+
+    vae = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
+    vae = vae.eval()
+    vae.train = False
+    for param in vae.parameters():
+        param.requires_grad = False
+
+    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
+
+    if args.use_ema:
+        ema = deepcopy(model).to(device)
+        requires_grad(ema, False)
+        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
+
+    lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
+
+    data_loader, model, optimizer, lr_scheduler = accelerator.prepare(data_loader, model, optimizer, lr_scheduler)
+
+    exp = args.exp
+    parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
+
+    exp_path = os.path.join(parent_dir, exp)
+    if accelerator.is_main_process:
+        if not os.path.exists(exp_path):
+            os.makedirs(exp_path)
+            config_dict = vars(args)
+            OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
+        if not args.close_wandb:
+            wandb_options = {"name": args.exp}
+            wandb_options['id'] = generate_run_id(args.exp)
+            wandb_options['resume'] = "allow"
+            init_kwargs = {"wandb": wandb_options}
+            accelerator.init_trackers(project_name="pmolodyk_debug", init_kwargs=init_kwargs)
+    accelerator.print("Exp path:", exp_path)
+    accelerator.print("Args:", args)
+
+    if args.resume or os.path.exists(os.path.join(exp_path, "content.pth")):
+        checkpoint_file = os.path.join(exp_path, "content.pth")
+        checkpoint = torch.load(checkpoint_file, map_location=device, weights_only=False)
+        init_epoch = checkpoint["epoch"]
+        epoch = init_epoch
+        model.load_state_dict(checkpoint["model_dict"])
+        # load G
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        lr_scheduler.load_state_dict(checkpoint["scheduler"])
+        global_step = checkpoint["global_step"]
+
+        accelerator.print("=> resume checkpoint (epoch {})".format(checkpoint["epoch"]))
+        del checkpoint
+
+    elif args.model_ckpt and os.path.exists(os.path.join(exp_path, args.model_ckpt)):
+        checkpoint_file = os.path.join(exp_path, args.model_ckpt)
+        checkpoint = torch.load(checkpoint_file, map_location=device, weights_only=False)
+        epoch = int(args.model_ckpt.split("_")[-1][:-4])
+        init_epoch = epoch
+        model.load_state_dict(checkpoint)
+        global_step = 0
+
+        accelerator.print("=> loaded checkpoint (epoch {})".format(epoch))
+        del checkpoint
+    else:
+        global_step, epoch, init_epoch = 0, 0, 0
+
+    log_steps = 0
+    report_dict = {}
+    start_time = time()
+
+    start_times = args.start_times
+    num_stages = len(start_times)
+    data_sampler = DataSampler(num_stages=num_stages,
+                              scale_factor=2,
+                              start_times=start_times,
+                              image_size=args.image_size//args.f,
+                              num_channels=args.num_in_channels)
+
+    if args.use_ema:
+        if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+            model_module = model.module
+        else:
+            model_module = model
+        update_ema(ema, model_module, decay=0)  # Ensure EMA is initialized with synced weights
+        model.train()  # important! This enables embedding dropout for classifier-free guidance
+        ema.eval()  # EMA model should always be in eval mode
+
+    for epoch in range(init_epoch, args.num_epoch + 1):
+        for iteration, (x, y) in enumerate(data_loader):
+            x_0 = x.to(device, dtype=dtype, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            model.zero_grad()
+            if args.image_space:
+                z_0 = x_0
+            else:
+                z_0 = vae.encode(x_0).latent_dist.sample().mul_(args.scale_factor)
+            
+            if accelerator.is_main_process and iteration == 0:
+                if epoch % args.plot_every == 0:
+                    with torch.no_grad():
+                        torch.manual_seed(0)
+                        sample_num = min([4, len(y)])
+                        rand = torch.randn_like(z_0)[:sample_num]
+                        if y is not None:
+                            class_sample = y[:sample_num]
+                        else:
+                            class_sample = None
+                        args.compute_nfe, args.cfg_scale = False, 0.0
+                        fake_sample_w_o_cfg = data_sampler.generate(model, batch_size=sample_num) # sample_from_model(model, rand, {"y": class_sample}, args)[-1]
+                        if args.num_classes > 1:  # only open CFG when there are more than one class
+                            if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+                                model_module = model.module
+                            else:
+                                model_module = model
+                            args.cfg_scale = 1.5  # open cfg
+                            rand = torch.cat([rand, rand], 0)
+                            y_null = torch.tensor([args.num_classes] * sample_num, device=device) if "DiT" in args.model_type else torch.zeros_like(y)
+                            class_sample = torch.cat([class_sample, y_null], 0)
+                            model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
+                            fake_sample_cfg = sample_from_model(model_module, rand, model_kwargs, args)[-1]
+                            fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
+                            fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
+                        else:
+                            fake_sample = fake_sample_w_o_cfg
+                        if args.image_space:
+                            fake_image = fake_sample
+                        else:
+                            fake_image = vae.decode(fake_sample / args.scale_factor).sample
+                    wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
+                    wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
+                    image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
+                    torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
+                    accelerator.print(f"Saved image at path {image_save_path}.")
+
+                if args.save_content:
+                    if epoch % args.save_content_every == 0:
+                        accelerator.print("Saving content.")
+                        content = {
+                            "epoch": epoch + 1,
+                            "global_step": global_step,
+                            "args": args,
+                            "model_dict": model.state_dict(),
+                            "optimizer": optimizer.state_dict(),
+                            "scheduler": lr_scheduler.state_dict(),
+                        }
+
+                        torch.save(content, os.path.join(exp_path, "content.pth"))
+
+                if epoch % args.save_ckpt_every == 0:
+                    if args.use_ema:
+                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
+
+                    torch.save(
+                        model.state_dict(),
+                        os.path.join(exp_path, "model_{}.pth".format(epoch)),
+                    )
+                    if args.use_ema:
+                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
+
+            # sample stage
+            stage = torch.randint(0, num_stages, (1,)).item()
+            z_t, u_t, t = data_sampler.add_pyramid_noise(z_0, stage)
+            # estimate velocity
+            print('Stage sampled:', stage)
+            v_t = model(t.squeeze(), z_t, y, scale_selector=stage)
+            loss = F.mse_loss(v_t, u_t)
+            accelerator.backward(loss)
+            report_dict = {f"loss_{stage}": loss.item(), "epoch": epoch}
+            accelerator.log(report_dict, step=global_step)
+            optimizer.step()
+            global_step += 1
+            log_steps += 1
+            if iteration % 100 == 0:
+                if accelerator.is_main_process:
+                    # Measure training speed:
+                    end_time = time()
+                    steps_per_sec = log_steps / (end_time - start_time)
+                    accelerator.print(
+                        "epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
+                            epoch, iteration, loss.item(), steps_per_sec
+                        )
+                    )
+                    # Reset monitoring variables:
+                    log_steps = 0
+                    start_time = time()
+            if args.overfit_exp:
+                break
+        if not args.no_lr_decay:
+            lr_scheduler.step()
+
+    if dist.is_initialized():
+        dist.destroy_process_group()
+
+# %%
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser("ddgan parameters")
+    parser.add_argument("--seed", type=int, default=1024, help="seed used for initialization")
+    parser.add_argument("--resume", action="store_true", default=False)
+    parser.add_argument("--model_ckpt", type=str, default=None, help="Model ckpt to init from")
+
+    parser.add_argument(
+        "--model_type",
+        type=str,
+        default="adm",
+        help="model_type",
+        choices=[
+            "adm",
+            "ncsn++",
+            "ddpm++",
+            "DiT-B/2",
+            "DiT-L/2",
+            "DiT-L/4",
+            "DiT-XL/2",
+        ],
+    )
+    parser.add_argument("--image_size", type=int, default=32, help="size of image")
+    parser.add_argument(
+        "--f",
+        type=int,
+        default=8,
+        help="downsample rate of input image by the autoencoder",
+    )
+    parser.add_argument("--scale_factor", type=float, default=0.18215, help="size of image")
+    parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
+    parser.add_argument("--num_out_channels", type=int, default=3, help="in channel image")
+    parser.add_argument("--nf", type=int, default=256, help="channel of model")
+    parser.add_argument(
+        "--num_res_blocks",
+        type=int,
+        default=2,
+        help="number of resnet blocks per scale",
+    )
+    parser.add_argument(
+        "--attn_resolutions",
+        nargs="+",
+        type=int,
+        default=(16,),
+        help="resolution of applying attention",
+    )
+    parser.add_argument(
+        "--ch_mult",
+        nargs="+",
+        type=int,
+        default=(1, 1, 2, 2, 4, 4),
+        help="channel mult",
+    )
+    parser.add_argument("--dropout", type=float, default=0.0, help="drop-out rate")
+    parser.add_argument("--label_dim", type=int, default=0, help="label dimension, 0 if unconditional")
+    parser.add_argument(
+        "--augment_dim",
+        type=int,
+        default=0,
+        help="dimension of augmented label, 0 if not used",
+    )
+    parser.add_argument("--num_classes", type=int, default=None, help="num classes")
+    parser.add_argument(
+        "--label_dropout",
+        type=float,
+        default=0.0,
+        help="Dropout probability of class labels for classifier-free guidance",
+    )
+
+    # Original ADM
+    parser.add_argument("--layout", action="store_true")
+    parser.add_argument("--use_origin_adm", action="store_true")
+    parser.add_argument("--use_scale_shift_norm", type=bool, default=True)
+    parser.add_argument("--resblock_updown", type=bool, default=False)
+    parser.add_argument("--use_new_attention_order", type=bool, default=False)
+    parser.add_argument("--centered", action="store_false", default=True, help="-1,1 scale")
+    parser.add_argument("--resamp_with_conv", type=bool, default=True)
+    parser.add_argument("--num_heads", type=int, default=4, help="number of head")
+    parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
+    parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
+    parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
+    parser.add_argument("--overfit_exp", action="store_true", default=False)
+
+    # training
+    parser.add_argument("--run_id", type=str, default="")
+    parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
+    parser.add_argument("--dataset", default="cifar10", help="name of dataset")
+    parser.add_argument("--datadir", default="./data")
+    parser.add_argument("--num_timesteps", type=int, default=200)
+    parser.add_argument(
+        "--use_grad_checkpointing",
+        action="store_true",
+        default=False,
+        help="Enable gradient checkpointing for mem saving",
+    )
+
+    parser.add_argument("--batch_size", type=int, default=128, help="input batch size")
+    parser.add_argument("--num_epoch", type=int, default=1200)
+
+    parser.add_argument("--lr", type=float, default=5e-4, help="learning rate g")
+    parser.add_argument("--no_lr_decay", action="store_true", default=False)
+
+    parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
+    parser.add_argument("--ema_decay", type=float, default=0.9999, help="decay rate for EMA")
+
+    parser.add_argument("--save_content", action="store_true", default=False)
+    parser.add_argument("--close_wandb", action="store_true", default=False)
+    parser.add_argument("--image_space", action="store_true", default=False)
+    parser.add_argument(
+        "--save_content_every",
+        type=int,
+        default=10,
+        help="save content for resuming every x epochs",
+    )
+    parser.add_argument("--save_ckpt_every", type=int, default=25, help="save ckpt every x epochs")
+    parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
+    # multiscale arguments
+    parser.add_argument("--start_times", nargs='+', type=float, default=[0, 0.5], help='start times')
+
+    # sampling arguments
+    parser.add_argument("--use_karras_samplers", action="store_true", default=False)
+    parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--method", type=str, default="dopri5", help="solver_method", choices=["dopri5", "dopri8", "adaptive_heun", "bosh3", "euler", "midpoint", "rk4", "heun", "multistep", "stochastic", "dpm"])
+    parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
+    parser.add_argument("--perturb", action="store_true", default=False)
+    args = parser.parse_args()
+    train(args)
