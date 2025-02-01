@@ -29,6 +29,7 @@ import torch.distributed as dist
 from test_flow_latent import sample_from_model
 from diffusers.models import AutoencoderKL
 from collections import OrderedDict
+from sampler.edify_image_sample import up, down
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -422,6 +423,7 @@ if __name__ == "__main__":
 
     # sampling arguments
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
+    parser.add_argument("--zelin_exp", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--method", type=str, default="dopri5", help="solver_method", choices=["dopri5", "dopri8", "adaptive_heun", "bosh3", "euler", "midpoint", "rk4", "heun", "multistep", "stochastic", "dpm"])

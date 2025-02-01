@@ -5,12 +5,13 @@
 srun --time=4:00:00 --gres=gpu:H100:4 --partition=ice-gpu --cpus-per-task=4 --mem-per-cpu=6G --pty bash
 srun --time=2:00:00 --gres=gpu:H200:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty --exclude=atl1-1-03-012-8-0 bash
 
+bash bash_scripts/jan23_run_repeatedly_one_node.sh + Running command
+
 # [train][SiT][ImagenetFull][Dice-8GPUs-H200]
 export WANDB_KEY="05f0a1690d6802d6714bfe7d8aea302e690f7c27"
 export ENTITY="flair-gen"
 export PROJECT="multidim_diffusion"
 torchrun --nnodes=1 --nproc_per_node=8 train.py --model SiT-XL/2 --data-path ./data/imagenet/train --wandb --ckpt results/C1-SiT-XL-2-Linear-velocity-None/checkpoints/content.pt
-
 torchrun --nnodes=1 --nproc_per_node=1 train.py --model SiT-XL/2 --data-path ./data/imagenet/train --wandb --ckpt results/C1-SiT-XL-2-Linear-velocity-None/checkpoints/content.pt
 
 # [train][Flow Matching][ImagenetFull][Dice-8GPUs]
@@ -34,16 +35,6 @@ accelerate launch --multi_gpu --num_processes 4 --main_process_port 12452 train_
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4  0.1 \
     --save_content --save_content_every 100 \
     --use_grad_checkpointing
-
-# [Overfit Exp Only][Edify Image DiT - Two Levels][Celeb][1GPU]
-CUDA_VISIBLE_DEVICES=7 python dec25_train_edify_image_flow.py --exp Overfit_jan28_two_level_model \
-    --dataset celeba_256 --datadir ./data/celeba-lmdb \
-    --batch_size 8 --num_epoch 1500 \
-    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
-    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
-    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1 --image_space --num_levels 2 --overfit_exp
 
 # [Overfit Exp Only][LFM][Celeb][1GPU]
 CUDA_VISIBLE_DEVICES=6 python train_flow_latent.py --exp Overfit_jan28v2_LFM \
@@ -84,7 +75,7 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_
     --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1
 
-# [train][Flow Matching DiT][Celeb64x64][8GPUs]
+# [train][Flow Matching DiT][Celeb64x64][8GPUs][Note Zelin Exp]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp C6_DiT_64_res \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
@@ -93,18 +84,27 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1 \
-    --use_grad_checkpointing --image_space
+    --use_grad_checkpointing --image_space --zelin_exp
 
 # [Overfit Exp Only][train][LFM DiT][Celeb128x128][8GPUs]
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp C6_DiT_64_res \
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp OverFitC6_LFM \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1 \
-    --use_grad_checkpointing --image_space  --overfit_exp
+    --save_content --save_content_every 1 --image_space  --overfit_exp
+
+# [Overfit Exp Only][Edify Image DiT - Two Levels][Celeb][1GPU]
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12445 dec25_train_edify_image_flow.py --exp OverFitC6_Edify \
+    --dataset celeba_256 --datadir ./data/celeba-lmdb \
+    --batch_size 32 --num_epoch 1500 \
+    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
+    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 1 --image_space --num_levels 2 --overfit_exp
 
 # [test][LFM DiT][Celeb 128][8 GPUs]
 python test_flow_latent.py --exp C2BaselineF_jan28_LFM \
