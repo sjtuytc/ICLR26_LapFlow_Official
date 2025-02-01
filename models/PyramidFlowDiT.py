@@ -382,7 +382,7 @@ def get_flow_model(config):
     return model
 
 
-def create_network(config):
+def multi_scale_create_network(config):
     if config.use_origin_adm:
         return get_flow_model(config)
 

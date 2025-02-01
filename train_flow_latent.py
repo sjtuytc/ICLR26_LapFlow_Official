@@ -210,7 +210,10 @@ def train(args):
                     with torch.no_grad():
                         torch.manual_seed(0)
                         sample_num = min([4, len(y)])
-                        rand = torch.randn_like(z_0)[:sample_num]
+                        if args.zelin_exp:
+                            rand = down(torch.rand_like(up(z_0)), 2)[:sample_num]
+                        else:
+                            rand = torch.randn_like(z_0)[:sample_num]
                         if y is not None:
                             class_sample = y[:sample_num]
                         else:

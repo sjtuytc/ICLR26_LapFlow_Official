@@ -22,7 +22,7 @@ from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
 from EMA import EMA
-from models.PyramidFlowDiT import create_network
+from models.PyramidFlowDiT import multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
@@ -39,22 +39,6 @@ torch.backends.cudnn.allow_tf32 = True
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
-
-
-class NFECount(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-        self.register_buffer("nfe", torch.tensor(0.0))
-
-    def __call__(self, t, x, *args, **kwargs):
-        self.nfe += 1.0
-        return self.model(t, x, *args, **kwargs)
-
-def sample_from_model(model, x_0):
-    t = torch.tensor([1.0, 0.0], dtype=x_0.dtype, device="cuda")
-    fake_image = odeint(model, x_0, t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
-    return fake_image
 
 
 # %%
@@ -85,7 +69,7 @@ def train(args):
         drop_last=True,
     )
 
-    model = create_network(args).to(device, dtype=dtype)
+    model = multi_scale_create_network(args).to(device, dtype=dtype)
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         model.set_gradient_checkpointing()
 
