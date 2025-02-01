@@ -270,7 +270,10 @@ def train(args):
             # sample t
             t = torch.rand((z_0.size(0),), dtype=dtype, device=device)
             t = t.view(-1, 1, 1, 1)
-            z_1 = torch.randn_like(z_0)
+            if args.zelin_exp:
+                z_1 = down(torch.rand_like(up(z_0)), 2)
+            else:
+                z_1 = torch.randn_like(z_0)
             # 1 is real noise, 0 is real data
             z_t = (1 - t) * z_0 + (1e-5 + (1 - 1e-5) * t) * z_1
             u = (1 - 1e-5) * z_1 - z_0
