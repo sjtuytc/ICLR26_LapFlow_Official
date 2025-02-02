@@ -134,8 +134,6 @@ def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, a
         return torch.cat(return_images)
 
 
-
-
 def generate_laplacian_pyramid(max_res_data, num_levels, disable_residual=False, ):
     if disable_residual: # not supported
         laplacian_data = [max_res_data, down(max_res_data), down(down(max_res_data))]

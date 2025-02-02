@@ -47,23 +47,23 @@ CUDA_VISIBLE_DEVICES=6 python train_flow_latent.py --exp Overfit_jan28v2_LFM \
     --save_content --save_content_every 1 --image_space --overfit_exp
 
 # [train][Edify Image DiT - Two Levels][Celeb128x128][8GPUs]
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp UnscaleZ0C1_jan27_two_level_model \
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp C8_first_only_feb_1 \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1 --image_space --num_levels 2
+    --save_content --save_content_every 1 --image_space --num_levels 2 --first_only
 
 # [test][Edify Image DiT - Two Levels][Celeb][8GPUs][Note n_sample is important]
-python dec28_test_edify_image_flow.py --exp C1Bmore_jan27_two_level_model \
+python dec28_test_edify_image_flow.py --exp C8_first_only_feb_1 \
         --dataset celeba_256 --batch_size 64 \
         --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
         --nf 256 --num_res_blocks 2 --ch_mult 1 2 3 4\
         --master_port 13324 --num_process_per_node 8 \
         --method dopri5 --num_steps 50 --attn_resolution 16 8 4 \
-        --model_type DiT-B/2 --num_classes 1 --label_dropout 0. --compute_fid --n_sample 500 --image_space --cfg_scale 1.0 --epoch_id -1 --num_levels 2
+        --model_type DiT-B/2 --num_classes 1 --label_dropout 0. --compute_fid --n_sample 500 --image_space --cfg_scale 1.0 --epoch_id 400 --num_levels 2
 
 # [train][Edify Image DiT][Celeb][8GPUs]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp B20p_jan23_fix_edify_image --run_id knnaw7um \

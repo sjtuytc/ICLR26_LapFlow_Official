@@ -48,7 +48,8 @@ def train(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup accelerator:
-    additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
+    additional_kwargs = {}  # temporal workaround
+    # additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
     if not args.close_wandb:
         accelerator = Accelerator(log_with="wandb", **additional_kwargs)
     else:
@@ -229,8 +230,10 @@ def train(args):
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
-            if args.num_levels == 2:
+            if args.num_levels == 2:                    
                 scale_selector = torch.randint(0, 2, size=(1,), generator=random_generator, device=device).item()
+                if args.first_only:
+                    scale_selector = 1
                 if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
                     if t_schedule == "linear":
                         t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
@@ -400,6 +403,7 @@ if __name__ == "__main__":
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
 
     # sampling arguments
+    parser.add_argument("--first_only", action="store_true", default=False)
     parser.add_argument("--test_after_train", action="store_true", default=False)
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
