@@ -66,22 +66,22 @@ def generate_xt_and_u(z_1_data, t, scale_selector, num_levels):
     return u, x_t
 
 
-def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, args, largest_only=False):
+def edify_image_sample_from_model(models, noise_gaussian_scale_0, model_kwargs, args, largest_only=False):
     if args.method in ADAPTIVE_SOLVER:
         options = {"dtype": torch.float64}
     else:
         options = {"step_size": args.step_size, "perturb": args.perturb}
-    if args.compute_nfe:
+    if args.compute_nfe:  # not implemented error
         # model.count_nfe = True
-        model = NFECount(model).to(noise_gaussian_scale_0.device)  # count wrapper
+        models = NFECount(models).to(noise_gaussian_scale_0.device)  # count wrapper
 
     def get_denoiser_by_scale(scale_selector):
         def denoiser(t, x_0):
             if args.cfg_scale > 1.0:
-                return model.forward_with_cfg(t, x_0, **model_kwargs, scale_selector=scale_selector)
+                return models[scale_selector].forward_with_cfg(t, x_0, **model_kwargs)
             else:
-                return model(t, x_0, **model_kwargs, scale_selector=scale_selector)
-        return denoiser, model.parameters()
+                return models[scale_selector](t, x_0, **model_kwargs)
+        return denoiser, models[scale_selector].parameters()
     
     partial_odeint = partial(odeint, method=args.method, options=options, atol=args.atol, rtol=args.rtol,
                             adjoint_method=args.method, adjoint_atol=args.atol, adjoint_rtol=args.rtol, )
@@ -127,7 +127,7 @@ def edify_image_sample_from_model(model, noise_gaussian_scale_0, model_kwargs, a
         denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
         return_images.append(denoised_scale_0_final)
     if args.compute_nfe:
-        return torch.cat(return_images), model.nfe
+        return torch.cat(return_images), models.nfe
     if largest_only:
         return denoised_scale_0_final
     else:

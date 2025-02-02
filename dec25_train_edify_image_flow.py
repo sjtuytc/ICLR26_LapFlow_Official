@@ -70,7 +70,8 @@ def train(args):
         drop_last=True,
     )
 
-    model = multi_scale_create_network(args).to(device, dtype=dtype)
+    models = multi_scale_create_network(args)
+    models = [one_m.to(device, dtype=dtype) for one_m in models]
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         model.set_gradient_checkpointing()
 
@@ -81,16 +82,17 @@ def train(args):
         param.requires_grad = False
 
     accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
-    accelerator.print("FM size: {:.3f}MB".format(get_weight(model)))
+    total_weights = sum([get_weight(model) for model in models])
+    accelerator.print("FM size: {:.3f}MB".format(total_weights))
 
-    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
+    optimizers = [optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0) for model in models]
 
-    if args.use_ema:
-        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
+    if args.use_ema: # todo: not implemented yet
+        optimizers = EMA(optimizers, ema_decay=args.ema_decay)
 
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
+    schedulers = [torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5) for optimizer in optimizers]
     random_generator = torch.Generator(device=device)
-    data_loader, model, optimizer, scheduler = accelerator.prepare(data_loader, model, optimizer, scheduler)
+    data_loader, models, optimizers, schedulers = accelerator.prepare(data_loader, models, optimizers, schedulers)
 
     exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
@@ -114,25 +116,20 @@ def train(args):
         checkpoint = torch.load(checkpoint_file, map_location=device)
         init_epoch = checkpoint["epoch"]
         epoch = init_epoch
-        model.load_state_dict(checkpoint["model_dict"])
+        for i, model in enumerate(models):  
+            model.load_state_dict(checkpoint[f"model_{i}_dict"])  
+        for i, optimizer in enumerate(optimizers):
+            optimizer.load_state_dict(checkpoint[f"optimizer_{i}_dict"])
+        for i, scheduler in enumerate(schedulers):
+            scheduler.load_state_dict(checkpoint[f"scheduler_{i}_dict"])
         # load G
-        optimizer.load_state_dict(checkpoint["optimizer"])
-        scheduler.load_state_dict(checkpoint["scheduler"])
         global_step = checkpoint["global_step"]
 
         accelerator.print("=> resume checkpoint (epoch {})".format(checkpoint["epoch"]))
         del checkpoint
 
     elif args.model_ckpt and os.path.exists(os.path.join(exp_path, args.model_ckpt)):
-        checkpoint_file = os.path.join(exp_path, args.model_ckpt)
-        checkpoint = torch.load(checkpoint_file, map_location=device)
-        epoch = int(args.model_ckpt.split("_")[-1][:-4])
-        init_epoch = epoch
-        model.load_state_dict(checkpoint)
-        global_step = 0
-
-        accelerator.print("=> loaded checkpoint (epoch {})".format(epoch))
-        del checkpoint
+        raise NotImplementedError("Load from ckpt is not supported now")
     else:
         global_step, epoch, init_epoch = 0, 0, 0
 
@@ -153,7 +150,6 @@ def train(args):
                 x, y = x_overfit, y_overfit
             x_1_data = x.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
-            model.zero_grad()
             if args.image_space:
                 z_1_data = x_1_data
             elif is_latent_data:
@@ -175,8 +171,9 @@ def train(args):
                         else:
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
-                        fake_sample_w_o_cfg = edify_image_sample_from_model(model, rand, {"y": class_sample}, args)
+                        fake_sample_w_o_cfg = edify_image_sample_from_model(models, rand, {"y": class_sample}, args)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
+                            raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
                                 model_module = model.module
                             else:
@@ -209,60 +206,62 @@ def train(args):
                             "epoch": epoch + 1,
                             "global_step": global_step,
                             "args": args,
-                            "model_dict": model.state_dict(),
-                            "optimizer": optimizer.state_dict(),
-                            "scheduler": scheduler.state_dict(),
                         }
-
+                        for i, model in enumerate(models):  
+                            content[f"model_{i}_dict"] = model.state_dict()
+                        for i, optimizer in enumerate(optimizers):
+                            content[f"optimizer_{i}_dict"] = optimizer.state_dict()
+                        for i, scheduler in enumerate(schedulers):
+                            content[f"scheduler_{i}_dict"] = scheduler.state_dict()
                         torch.save(content, os.path.join(exp_path, "content.pth"))
 
                 if epoch % args.save_ckpt_every == 0:
                     if args.use_ema:
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
                     torch.save(
-                        model.state_dict(),
+                        [model.state_dict() for model in models],
                         os.path.join(exp_path, "model_{}.pth".format(epoch)),
                     )
                     if args.use_ema:
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
-            # sample t
-            t_schedule = 'linear' # ['linear', 'log']
-            t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
-            if args.num_levels == 2:                    
-                scale_selector = torch.randint(0, 2, size=(1,), generator=random_generator, device=device).item()
-                if args.first_only:
-                    scale_selector = 1
-                if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
-                    if t_schedule == "linear":
-                        t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
-                    elif t_schedule == "log":
-                        t =  TIME_SEG_SMALL * ((1 / TIME_SEG_SMALL) ** t)
-                    else:
-                        assert NotImplementedError("Not supported schedulers")
-                else: # small res trained throughout the [0, 1]
-                    t = t
-            else:
-                scale_selector = torch.randint(0, 3, size=(1,), generator=random_generator, device=device).item()
-                if scale_selector == 0:  # largest scale
-                    t = TIME_SEG_LARGE + t * (1 - TIME_SEG_LARGE)  # [0.67, 1] 
-                elif scale_selector == 1:
-                    t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL) # [0.33, 1]
+            scale_selectors = [0, 1] if args.num_levels == 2 else [0, 1, 2]
+            for scale_selector in scale_selectors:
+                model = models[scale_selector]
+                model.zero_grad()
+                # sample t
+                t_schedule = 'linear' # ['linear', 'log']
+                t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
+                if args.num_levels == 2:                    
+                    if args.first_only:
+                        scale_selector = 1
+                    if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
+                        if t_schedule == "linear":
+                            t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
+                        elif t_schedule == "log":
+                            t =  TIME_SEG_SMALL * ((1 / TIME_SEG_SMALL) ** t)
+                        else:
+                            assert NotImplementedError("Not supported schedulers")
+                    else: # small res trained throughout the [0, 1]
+                        t = t
                 else:
-                    t = t  # [0, 1]
-            t = t.view(-1, 1, 1, 1)
-            u, x_t = generate_xt_and_u(z_1_data, t, scale_selector, num_levels=args.num_levels)
-            # estimate velocity
-            v = model(t.squeeze(), x_t, y, scale_selector)
-            loss = F.mse_loss(v, u)
-            accelerator.backward(loss)
-            report_dict = {"loss": loss.item(), "epoch": epoch}
-            report_dict[f"loss_scale_{scale_selector}"] = loss.item()
-            accelerator.log(report_dict, step=global_step)
-            optimizer.step()
-            global_step += 1
-            log_steps += 1
+                    if scale_selector == 0:  # largest scale
+                        t = TIME_SEG_LARGE + t * (1 - TIME_SEG_LARGE)  # [0.67, 1] 
+                    elif scale_selector == 1:
+                        t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL) # [0.33, 1]
+                    else:
+                        t = t  # [0, 1]
+                t = t.view(-1, 1, 1, 1)
+                u, x_t = generate_xt_and_u(z_1_data, t, scale_selector, num_levels=args.num_levels)
+                # estimate velocity
+                v = model(t.squeeze(), x_t, y)
+                loss = F.mse_loss(v, u)
+                loss.backward()
+                report_dict = {"loss": loss.item(), "epoch": epoch}
+                report_dict[f"loss_scale_{scale_selector}"] = loss.item()
+                accelerator.log(report_dict, step=global_step)
+                optimizers[scale_selector].step()
+                global_step += 1
+                log_steps += 1
             if iteration % 100 == 0:
                 if accelerator.is_main_process:
                     # Measure training speed:
@@ -276,7 +275,8 @@ def train(args):
                     # Reset monitoring variables:
                     log_steps = 0
         if not args.no_lr_decay:
-            scheduler.step()
+            for scheduler in schedulers:
+                scheduler.step()
 
 # %%
 if __name__ == "__main__":
