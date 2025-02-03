@@ -23,11 +23,14 @@ from accelerate.utils import set_seed
 from datasets_prep import get_dataset
 from EMA import EMA
 from models.PyramidFlowDiT import multi_scale_create_network
+from models import create_network as single_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
 from dec28_test_edify_image_flow import sample_and_test
-from sampler.edify_image_sample import *
+from sampler.upsampler_sample import generate_xt_and_u, upsampler_sample_from_model, TIME_SEG_SMALL
+from sampler.lfm_sample import lfm_run_sampling
+from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
 import torch.distributed as dist
 
@@ -39,6 +42,7 @@ torch.backends.cudnn.allow_tf32 = True
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
+
 
 
 # %%
@@ -70,10 +74,30 @@ def train(args):
         drop_last=True,
     )
 
-    models = multi_scale_create_network(args)
-    models = [one_m.to(device, dtype=dtype) for one_m in models]
+    smallest_scale_exp_id, smallest_scale_epoch_id = "C6f_DiT_64_res_wo_down", 500
+    model_path = "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, smallest_scale_exp_id, smallest_scale_epoch_id)
+    print("Loading model from", model_path)
+    smallest_scale_ckpt = torch.load(model_path, map_location=device)
+    for key in list(smallest_scale_ckpt.keys()):
+        if key.startswith("module."):
+            smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
+    args.image_size = args.image_size // 2
+    smallest_model = single_scale_create_network(args).to(device)
+    smallest_model.load_state_dict(smallest_scale_ckpt, strict=True)
+    smallest_model.eval()
+    for param in smallest_model.parameters():
+        param.requires_grad = False
+
+    # # test smallest model begin
+    # generator = DeterministicGenerator(4, 0)
+    # args.cfg_scale, args.compute_nfe = 0.0, False
+    # fake_image = lfm_run_sampling(smallest_model, None, num_samples=4, generator=generator, args=args, device=device)
+    # torchvision.utils.save_image(fake_image, "testttt.jpg", normalize=True, value_range=(-1, 1))
+    # # test end
+    args.image_size = args.image_size * 2
+    upsample_model = single_scale_create_network(args).to(device, dtype=dtype)
     if args.use_grad_checkpointing and "DiT" in args.model_type:
-        model.set_gradient_checkpointing()
+        upsample_model.set_gradient_checkpointing()
 
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
     first_stage_model = first_stage_model.eval()
@@ -82,21 +106,19 @@ def train(args):
         param.requires_grad = False
 
     accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
-    total_weights = sum([get_weight(model) for model in models])
+    total_weights = sum([get_weight(model) for model in [smallest_model, upsample_model]])
     accelerator.print("FM size: {:.3f}MB".format(total_weights))
 
-    optimizers = [optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0) for model in models]
+    optimizer = optim.AdamW(upsample_model.parameters(), lr=args.lr, weight_decay=0.0)
 
     if args.use_ema: # todo: not implemented yet
-        optimizers = EMA(optimizers, ema_decay=args.ema_decay)
+        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
 
-    schedulers = [torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5) for optimizer in optimizers]
-    random_generator = torch.Generator(device=device)
-    data_loader, models, optimizers, schedulers = accelerator.prepare(data_loader, models, optimizers, schedulers)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
+    data_loader, upsample_model, optimizer, scheduler = accelerator.prepare(data_loader, upsample_model, optimizer, scheduler)
 
     exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
-
     exp_path = os.path.join(parent_dir, exp)
     if accelerator.is_main_process:
         if not os.path.exists(exp_path):
@@ -116,15 +138,11 @@ def train(args):
         checkpoint = torch.load(checkpoint_file, map_location=device)
         init_epoch = checkpoint["epoch"]
         epoch = init_epoch
-        for i, model in enumerate(models):  
-            model.load_state_dict(checkpoint[f"model_{i}_dict"])  
-        for i, optimizer in enumerate(optimizers):
-            optimizer.load_state_dict(checkpoint[f"optimizer_{i}_dict"])
-        for i, scheduler in enumerate(schedulers):
-            scheduler.load_state_dict(checkpoint[f"scheduler_{i}_dict"])
+        upsample_model.load_state_dict(checkpoint[f"upsample_model_dict"])  
+        optimizer.load_state_dict(checkpoint[f"optimizer_dict"])
+        scheduler.load_state_dict(checkpoint[f"scheduler_dict"])
         # load G
         global_step = checkpoint["global_step"]
-
         accelerator.print("=> resume checkpoint (epoch {})".format(checkpoint["epoch"]))
         del checkpoint
 
@@ -150,6 +168,7 @@ def train(args):
                 x, y = x_overfit, y_overfit
             x_1_data = x.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
+            upsample_model.zero_grad()
             if args.image_space:
                 z_1_data = x_1_data
             elif is_latent_data:
@@ -171,7 +190,7 @@ def train(args):
                         else:
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
-                        fake_sample_w_o_cfg = edify_image_sample_from_model(models, rand, {"y": class_sample}, args)
+                        fake_sample_w_o_cfg = upsampler_sample_from_model([upsample_model, smallest_model], rand, {"y": class_sample}, args)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
@@ -194,7 +213,7 @@ def train(args):
                         else:
                             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
                     wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
-                    wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
+                    wandb_tracker.log({"samples": wandb.Image(fake_image[sample_num:]), "smallest_scale": wandb.Image(fake_image[:sample_num])}, step=global_step)
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
                     accelerator.print(f"Saved image at path {image_save_path}.")
@@ -206,62 +225,51 @@ def train(args):
                             "epoch": epoch + 1,
                             "global_step": global_step,
                             "args": args,
+                            "upsample_model_dict": upsample_model.state_dict(), 
+                            "optimizer_dict": optimizer.state_dict(),
+                            "scheduler_dict": scheduler.state_dict()
                         }
-                        for i, model in enumerate(models):  
-                            content[f"model_{i}_dict"] = model.state_dict()
-                        for i, optimizer in enumerate(optimizers):
-                            content[f"optimizer_{i}_dict"] = optimizer.state_dict()
-                        for i, scheduler in enumerate(schedulers):
-                            content[f"scheduler_{i}_dict"] = scheduler.state_dict()
                         torch.save(content, os.path.join(exp_path, "content.pth"))
 
                 if epoch % args.save_ckpt_every == 0:
                     if args.use_ema:
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
                     torch.save(
-                        [model.state_dict() for model in models],
+                        upsample_model.state_dict(),
                         os.path.join(exp_path, "model_{}.pth".format(epoch)),
                     )
                     if args.use_ema:
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-            scale_selectors = [0, 1] if args.num_levels == 2 else [0, 1, 2]
-            for scale_selector in scale_selectors:
-                model = models[scale_selector]
-                model.zero_grad()
-                # sample t
-                t_schedule = 'linear' # ['linear', 'log']
-                t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
-                if args.num_levels == 2:                    
-                    if args.first_only:
-                        scale_selector = 1
-                    if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
-                        if t_schedule == "linear":
-                            t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
-                        elif t_schedule == "log":
-                            t =  TIME_SEG_SMALL * ((1 / TIME_SEG_SMALL) ** t)
-                        else:
-                            assert NotImplementedError("Not supported schedulers")
-                    else: # small res trained throughout the [0, 1]
-                        t = t
-                else:
-                    if scale_selector == 0:  # largest scale
-                        t = TIME_SEG_LARGE + t * (1 - TIME_SEG_LARGE)  # [0.67, 1] 
-                    elif scale_selector == 1:
-                        t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL) # [0.33, 1]
+            scale_selector = 0
+            # sample t
+            t_schedule = 'linear' # ['linear', 'log']
+            t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
+            if args.num_levels == 2:                    
+                if args.first_only:
+                    scale_selector = 1
+                if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
+                    if t_schedule == "linear":
+                        t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
+                    elif t_schedule == "log":
+                        t =  TIME_SEG_SMALL * ((1 / TIME_SEG_SMALL) ** t)
                     else:
-                        t = t  # [0, 1]
-                t = t.view(-1, 1, 1, 1)
-                u, x_t = generate_xt_and_u(z_1_data, t, scale_selector, num_levels=args.num_levels)
-                # estimate velocity
-                v = model(t.squeeze(), x_t, y)
-                loss = F.mse_loss(v, u)
-                loss.backward()
-                report_dict = {"loss": loss.item(), "epoch": epoch}
-                report_dict[f"loss_scale_{scale_selector}"] = loss.item()
-                accelerator.log(report_dict, step=global_step)
-                optimizers[scale_selector].step()
-                global_step += 1
-                log_steps += 1
+                        assert NotImplementedError("Not supported schedulers")
+                else: # small res trained throughout the [0, 1]
+                    t = t
+            else:
+                raise NotImplementedError()
+            t = t.view(-1, 1, 1, 1)
+            u, x_t = generate_xt_and_u(z_1_data, t, scale_selector, num_levels=args.num_levels)
+            # estimate velocity
+            v = upsample_model(t.squeeze(), x_t, y)
+            loss = F.mse_loss(v, u)
+            loss.backward()
+            report_dict = {"loss": loss.item(), "epoch": epoch}
+            report_dict[f"loss_scale_{scale_selector}"] = loss.item()
+            accelerator.log(report_dict, step=global_step)
+            optimizer.step()
+            global_step += 1
+            log_steps += 1
             if iteration % 100 == 0:
                 if accelerator.is_main_process:
                     # Measure training speed:
@@ -275,7 +283,7 @@ def train(args):
                     # Reset monitoring variables:
                     log_steps = 0
         if not args.no_lr_decay:
-            for scheduler in schedulers:
+            for scheduler in scheduler:
                 scheduler.step()
 
 # %%
