@@ -90,7 +90,8 @@ def zelin_test_two_level(rank, gpu, args):
             map_location=device,
         )   # use this to load pretrained official released ckpt
 
-    print("Finish loading model")
+    if rank == 0:
+        print("Finish loading model")
     # loading weights from ddp in single gpu             
     for key in list(ckpt.keys()):
         if key.startswith("module."):
@@ -153,7 +154,8 @@ def zelin_test_two_level(rank, gpu, args):
         return fake_image
 
     if args.compute_fid:
-        print("Compute fid")
+        if rank == 0:
+            print("Compute fid")
         # Figure out how many samples we need to generate on each GPU and how many iterations we need to run:
         n = args.batch_size
         global_batch_size = n * args.world_size
@@ -169,11 +171,12 @@ def zelin_test_two_level(rank, gpu, args):
 
         for i in pbar:
             with torch.no_grad():
-                fake_image = run_sampling(args.batch_size, generator)
-                fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
-                for j, x in enumerate(fake_image):
-                    index = j * args.world_size + rank + total
-                    torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
+                if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
+                    fake_image = run_sampling(args.batch_size, generator)
+                    fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
+                    for j, x in enumerate(fake_image):
+                        index = j * args.world_size + rank + total
+                        torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
                 if rank == 0:
                     print("generating batch ", i)
                 total += global_batch_size
@@ -327,7 +330,7 @@ if __name__ == "__main__":
             global_size = args.num_proc_node * args.num_process_per_node
             args.global_rank = global_rank
             print("Node rank %d, local proc %d, global proc %d" % (args.node_rank, rank, global_rank))
-            p = Process(target=init_processes, args=(global_rank, global_size, sample_and_test, args))
+            p = Process(target=init_processes, args=(global_rank, global_size, zelin_test_two_level, args))
             p.start()
             processes.append(p)
 
