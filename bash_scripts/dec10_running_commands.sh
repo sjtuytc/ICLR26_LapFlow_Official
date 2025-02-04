@@ -142,7 +142,7 @@ python test_flow_latent.py --exp C2BaselineF_jan28_LFM \
         --nf 256 --num_res_blocks 2 \
         --master_port 12421 \
         --method dopri5 --num_steps 0 \
-        --model_type DiT-B/2 --num_classes 1 --label_dropout 0. --compute_fid --num_process_per_node 8 --cfg_scale 1.0 --n_sample 500
+        --model_type DiT-B/2 --num_classes 1 --label_dropout 0. --compute_fid --num_process_per_node 8 --cfg_scale 1.0 --n_sample 50000
 
 # [train][Flow Matching][ImagenetFull][6GPUs], EMA not implemented yet
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12452 train_flow_latent.py --exp jan21_imagenet_full_LFM_retrain \
