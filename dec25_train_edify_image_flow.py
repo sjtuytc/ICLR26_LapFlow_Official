@@ -8,6 +8,7 @@
 import argparse
 import os
 import shutil
+import hashlib
 from functools import partial
 from time import time
 import datetime
@@ -21,103 +22,34 @@ from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
 from EMA import EMA
-from models.PyramidFlowDiT import create_network
+from models.PyramidFlowDiT import multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
-from train_flow_latent import get_running_mean, copy_source, get_weight
-from dec11_train_laplacian_flow import LAPLACIAN_SCALING_FACTOR, generate_laplacian_pyramid
+from train_flow_latent import get_weight, generate_run_id
+from torch import nn
+from dec28_test_edify_image_flow import sample_and_test
+from sampler.edify_image_sample import *
+from ddp_utils import init_processes
+import torch.distributed as dist
+
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
-TIME_SEG_SMALL = 0.33  # T1
-TIME_SEG_LARGE = 0.67  # T2
 
+ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
+FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
 
-def down(x):
-    x_height, x_width = x.shape[-2], x.shape[-1]
-    return F.interpolate(x, size=(x_height // LAPLACIAN_SCALING_FACTOR, x_width // LAPLACIAN_SCALING_FACTOR), mode='bilinear')
-
-
-def up(x):
-    x_height, x_width = x.shape[-2], x.shape[-1]
-    return F.interpolate(x, size=(x_height * LAPLACIAN_SCALING_FACTOR, x_width * LAPLACIAN_SCALING_FACTOR), mode='nearest')  # following Edify Image eq 11
-
-
-def sample_from_model(model, x_0):
-    t = torch.tensor([1.0, 0.0], dtype=x_0.dtype, device="cuda")
-    fake_image = odeint(model, x_0, t, atol=1e-5, rtol=1e-5, adjoint_params=model.func.parameters())
-    return fake_image
-
-
-def edify_image_sample_from_model(model, noise_gaussian_stage_2, class_sample):
-    return_images = []
-    # prepare models
-    model_stage_0 = partial(model, y=class_sample, scale_selector=0)
-    model_stage_1 = partial(model, y=class_sample, scale_selector=1)
-    model_stage_2 = partial(model, y=class_sample, scale_selector=2)
-    # generating the lowest scale
-    current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    noise_gaussian_stage_0 = torch.randn_like(down(down(noise_gaussian_stage_2)), device=noise_gaussian_stage_2.device)
-    denoised_scale_0 = odeint(model_stage_0, noise_gaussian_stage_0, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_0.func.parameters())
-    assert len(denoised_scale_0) == 3, "should have 4 outputs"
-    noise_gaussian_scale_0_t_small, noise_gaussian_scale_0_final = denoised_scale_0[1], denoised_scale_0[-1]
-    noise_gaussian_scale_0_final_full_scale = up(up(noise_gaussian_scale_0_final))
-    return_images.append(noise_gaussian_scale_0_final_full_scale)  # this should be clean lowest scale images
-    # generating the middle scale
-    noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_stage_2), device=noise_gaussian_stage_2.device)
-    renoise_part_before_scale = noise_gaussian_scale_1 - up(down(noise_gaussian_scale_1))
-    noised_image_stage_1 = up(noise_gaussian_scale_0_t_small) + (1 - TIME_SEG_SMALL) * 2 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    denoised_scale_1 = odeint(model_stage_1, noised_image_stage_1, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_0.func.parameters())
-    assert len(denoised_scale_1) == 3, "should have 3 outputs"
-    noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
-    noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
-    return_images.append(noise_gaussian_scale_1_final_full_scale)
-    renoise_part_before_scale = noise_gaussian_stage_2 - up(down(noise_gaussian_stage_2))
-    noise_stage_2 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE) * 4 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    denoised_scale_2_final = odeint(model_stage_2, noise_stage_2, current_t, atol=1e-5, rtol=1e-5, adjoint_params=model_stage_2.func.parameters())[-1]
-    return_images.append(denoised_scale_2_final)
-    return torch.cat(return_images)
-
-
-def generate_xt_and_u(z_1_data, t, scale_selector):
-    # take in the data and t
-    # 0 is real noise, 1 is real data
-    assert scale_selector in [0, 1, 2], "scale selector should be 0, 1, 2"
-    z_1_all_scales = generate_laplacian_pyramid(z_1_data)
-    attenuation_scale_1_k, attenuation_scale_1_b = 1 / (1 - TIME_SEG_SMALL), -TIME_SEG_SMALL / (1 - TIME_SEG_SMALL)
-    attenuation_scale_2_k, attenuation_scale_2_b = 1 / (1 - TIME_SEG_LARGE), -TIME_SEG_LARGE / (1 - TIME_SEG_LARGE)
-    if scale_selector == 0:
-        z_1_data = z_1_all_scales[0]
-        z_0_noise = torch.randn_like(z_1_data)  # this is just a very standard Gaussian noise
-        dz1data_dt = 0
-    elif scale_selector == 1:
-        attenuation_scale_1 = attenuation_scale_1_k * t + attenuation_scale_1_b
-        assert attenuation_scale_1.min() >= 0 and attenuation_scale_1.max() <= 1, "attenuation should be positive and less than 1"
-        z_1_data = up(z_1_all_scales[0]) + z_1_all_scales[1] * attenuation_scale_1
-        z_0_noise = torch.randn_like(z_1_data) * 2  # we need to scale it because of the eq 7 of EdifyImage and renoising procedure
-        dz1data_dt = z_1_all_scales[1] * attenuation_scale_1_k
-    else:
-        attenuation_scale_2 = attenuation_scale_2_k * t + attenuation_scale_2_b
-        assert attenuation_scale_2.min() >= 0 and attenuation_scale_2.max() <= 1, "attenuation should be positive and less than 1"
-        attenuation_scale_1 = attenuation_scale_1_k * t + attenuation_scale_1_b
-        assert attenuation_scale_1.min() >= 0 and attenuation_scale_1.max() <= 1, "attenuation should be positive and less than 1"
-        z_1_data = up(up(z_1_all_scales[0])) + up(z_1_all_scales[1]) * attenuation_scale_1 + z_1_all_scales[2] * attenuation_scale_2
-        z_0_noise = torch.randn_like(z_1_data) * 4  # we need to scale it because of the eq 7 of EdifyImage and renoising procedure
-        dz1data_dt = up(z_1_all_scales[1]) * attenuation_scale_1_k + z_1_all_scales[2] * attenuation_scale_2_k
-    z_t = (1 - t) * z_0_noise + (1e-5 + (1 - 1e-5) * t) * z_1_data
-    u = (1 - 1e-5) * z_1_data - z_0_noise + (1 - 1e-5) * t * dz1data_dt
-    return u, z_t
 
 # %%
 def train(args):
+    global accelerator
     from diffusers.models import AutoencoderKL
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup accelerator:
-    additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
+    additional_kwargs = {}  # temporal workaround
+    # additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
     if not args.close_wandb:
         accelerator = Accelerator(log_with="wandb", **additional_kwargs)
     else:
@@ -132,13 +64,14 @@ def train(args):
     data_loader = torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=True,
+        shuffle=not args.overfit_exp,
         num_workers=4,
         pin_memory=True,
         drop_last=True,
     )
 
-    model = create_network(args).to(device, dtype=dtype)
+    models = multi_scale_create_network(args)
+    models = [one_m.to(device, dtype=dtype) for one_m in models]
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         model.set_gradient_checkpointing()
 
@@ -149,16 +82,17 @@ def train(args):
         param.requires_grad = False
 
     accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
-    accelerator.print("FM size: {:.3f}MB".format(get_weight(model)))
+    total_weights = sum([get_weight(model) for model in models])
+    accelerator.print("FM size: {:.3f}MB".format(total_weights))
 
-    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
+    optimizers = [optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0) for model in models]
 
-    if args.use_ema:
-        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
+    if args.use_ema: # todo: not implemented yet
+        optimizers = EMA(optimizers, ema_decay=args.ema_decay)
 
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
+    schedulers = [torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5) for optimizer in optimizers]
     random_generator = torch.Generator(device=device)
-    data_loader, model, optimizer, scheduler = accelerator.prepare(data_loader, model, optimizer, scheduler)
+    data_loader, models, optimizers, schedulers = accelerator.prepare(data_loader, models, optimizers, schedulers)
 
     exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
@@ -170,9 +104,10 @@ def train(args):
             config_dict = vars(args)
             OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
         if not args.close_wandb:
-            date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
-            experiment_name = date_string + "_" + args.exp
-            init_kwargs = {"wandb": {"name": experiment_name}}
+            wandb_options = {"name": args.exp}
+            wandb_options['id'] = generate_run_id(args.exp)
+            wandb_options['resume'] = "allow"
+            init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
 
@@ -181,25 +116,20 @@ def train(args):
         checkpoint = torch.load(checkpoint_file, map_location=device)
         init_epoch = checkpoint["epoch"]
         epoch = init_epoch
-        model.load_state_dict(checkpoint["model_dict"])
+        for i, model in enumerate(models):  
+            model.load_state_dict(checkpoint[f"model_{i}_dict"])  
+        for i, optimizer in enumerate(optimizers):
+            optimizer.load_state_dict(checkpoint[f"optimizer_{i}_dict"])
+        for i, scheduler in enumerate(schedulers):
+            scheduler.load_state_dict(checkpoint[f"scheduler_{i}_dict"])
         # load G
-        optimizer.load_state_dict(checkpoint["optimizer"])
-        scheduler.load_state_dict(checkpoint["scheduler"])
         global_step = checkpoint["global_step"]
 
         accelerator.print("=> resume checkpoint (epoch {})".format(checkpoint["epoch"]))
         del checkpoint
 
     elif args.model_ckpt and os.path.exists(os.path.join(exp_path, args.model_ckpt)):
-        checkpoint_file = os.path.join(exp_path, args.model_ckpt)
-        checkpoint = torch.load(checkpoint_file, map_location=device)
-        epoch = int(args.model_ckpt.split("_")[-1][:-4])
-        init_epoch = epoch
-        model.load_state_dict(checkpoint)
-        global_step = 0
-
-        accelerator.print("=> loaded checkpoint (epoch {})".format(epoch))
-        del checkpoint
+        raise NotImplementedError("Load from ckpt is not supported now")
     else:
         global_step, epoch, init_epoch = 0, 0, 0
 
@@ -208,13 +138,20 @@ def train(args):
     log_steps = 0
     report_dict = {}
     start_time = time()
+    
+    if args.overfit_exp:
+        x_overfit, y_overfit = next(iter(data_loader))
+        x_overfit = x_overfit[0].repeat(batch_size, 1, 1, 1)
+        y_overfit = y_overfit[0].repeat(batch_size)
+
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
+            if args.overfit_exp:
+                x, y = x_overfit, y_overfit
             x_1_data = x.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
-            model.zero_grad()
             if args.image_space:
-                z_1_data = x_1_data / args.scale_factor  # scale up
+                z_1_data = x_1_data
             elif is_latent_data:
                 z_1_data = x_1_data * args.scale_factor
             else:
@@ -227,12 +164,33 @@ def train(args):
                         sample_num = 4
                         rand = torch.randn_like(z_1_data)[:sample_num]
                         if y is not None:
-                            class_sample = torch.arange(0, sample_num).to(device)
+                            if sample_num > args.num_classes: # used in Celeb
+                                class_sample = torch.randint(0, args.num_classes, size=(sample_num,), device=device)
+                            else:
+                                class_sample = torch.arange(0, sample_num).to(device)
                         else:
                             class_sample = None
-                        fake_sample = edify_image_sample_from_model(model, rand, class_sample)
+                        args.compute_nfe, args.cfg_scale = False, 0.0
+                        fake_sample_w_o_cfg = edify_image_sample_from_model(models, rand, {"y": class_sample}, args)
+                        if args.num_classes > 1:  # only open CFG when there are more than one class
+                            raise NotImplementedError("multi classes are not implemented yet")
+                            if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+                                model_module = model.module
+                            else:
+                                model_module = model
+                            # TODO: set label_dropout here?
+                            args.cfg_scale = 1.5  # open cfg
+                            rand = torch.cat([rand, rand], 0)
+                            y_null = torch.tensor([args.num_classes] * sample_num, device=device)
+                            class_sample = torch.cat([class_sample, y_null], 0)
+                            model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
+                            fake_sample_cfg = edify_image_sample_from_model(model_module, rand, model_kwargs, args)
+                            fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
+                            fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
+                        else:
+                            fake_sample = fake_sample_w_o_cfg
                         if args.image_space:
-                            fake_image = fake_sample * args.scale_factor
+                            fake_image = fake_sample
                         else:
                             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
                     wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
@@ -248,45 +206,62 @@ def train(args):
                             "epoch": epoch + 1,
                             "global_step": global_step,
                             "args": args,
-                            "model_dict": model.state_dict(),
-                            "optimizer": optimizer.state_dict(),
-                            "scheduler": scheduler.state_dict(),
                         }
-
+                        for i, model in enumerate(models):  
+                            content[f"model_{i}_dict"] = model.state_dict()
+                        for i, optimizer in enumerate(optimizers):
+                            content[f"optimizer_{i}_dict"] = optimizer.state_dict()
+                        for i, scheduler in enumerate(schedulers):
+                            content[f"scheduler_{i}_dict"] = scheduler.state_dict()
                         torch.save(content, os.path.join(exp_path, "content.pth"))
 
                 if epoch % args.save_ckpt_every == 0:
                     if args.use_ema:
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
                     torch.save(
-                        model.state_dict(),
+                        [model.state_dict() for model in models],
                         os.path.join(exp_path, "model_{}.pth".format(epoch)),
                     )
                     if args.use_ema:
                         optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
-            # sample t
-            t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
-            scale_selector = torch.randint(0, 3, size=(1,), generator=random_generator, device=device).item()
-            if scale_selector == 0:  # smallest scale, scale 3 in our paper
-                t = t  # [0, 1]
-            elif scale_selector == 1:
-                t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL) # [0.33, 1]
-            else:
-                t = TIME_SEG_LARGE + t * (1 - TIME_SEG_LARGE)  # [0.67, 1]
-            t = t.view(-1, 1, 1, 1)
-            u, z_t = generate_xt_and_u(z_1_data, t, scale_selector)
-            # estimate velocity
-            v = model(t.squeeze(), z_t, y, scale_selector)
-            loss = F.mse_loss(v, u)
-            accelerator.backward(loss)
-            report_dict = {"loss": get_running_mean(report_dict, "loss", loss.item()), "epoch": epoch}
-            report_dict[f"loss_scale_{scale_selector}"] = get_running_mean(report_dict, f"loss_scale_{scale_selector}", loss.item())
-            accelerator.log(report_dict, step=global_step)
-            optimizer.step()
-            global_step += 1
-            log_steps += 1
+            scale_selectors = [0, 1] if args.num_levels == 2 else [0, 1, 2]
+            for scale_selector in scale_selectors:
+                model = models[scale_selector]
+                model.zero_grad()
+                # sample t
+                t_schedule = 'linear' # ['linear', 'log']
+                t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
+                if args.num_levels == 2:                    
+                    if args.first_only:
+                        scale_selector = 1
+                    if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
+                        if t_schedule == "linear":
+                            t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL)
+                        elif t_schedule == "log":
+                            t =  TIME_SEG_SMALL * ((1 / TIME_SEG_SMALL) ** t)
+                        else:
+                            assert NotImplementedError("Not supported schedulers")
+                    else: # small res trained throughout the [0, 1]
+                        t = t
+                else:
+                    if scale_selector == 0:  # largest scale
+                        t = TIME_SEG_LARGE + t * (1 - TIME_SEG_LARGE)  # [0.67, 1] 
+                    elif scale_selector == 1:
+                        t = TIME_SEG_SMALL + t * (1 - TIME_SEG_SMALL) # [0.33, 1]
+                    else:
+                        t = t  # [0, 1]
+                t = t.view(-1, 1, 1, 1)
+                u, x_t = generate_xt_and_u(z_1_data, t, scale_selector, num_levels=args.num_levels)
+                # estimate velocity
+                v = model(t.squeeze(), x_t, y)
+                loss = F.mse_loss(v, u)
+                loss.backward()
+                report_dict = {"loss": loss.item(), "epoch": epoch}
+                report_dict[f"loss_scale_{scale_selector}"] = loss.item()
+                accelerator.log(report_dict, step=global_step)
+                optimizers[scale_selector].step()
+                global_step += 1
+                log_steps += 1
             if iteration % 100 == 0:
                 if accelerator.is_main_process:
                     # Measure training speed:
@@ -299,10 +274,9 @@ def train(args):
                     )
                     # Reset monitoring variables:
                     log_steps = 0
-                    start_time = time()
-
         if not args.no_lr_decay:
-            scheduler.step()
+            for scheduler in schedulers:
+                scheduler.step()
 
 # %%
 if __name__ == "__main__":
@@ -335,6 +309,7 @@ if __name__ == "__main__":
         help="downsample rate of input image by the autoencoder",
     )
     parser.add_argument("--scale_factor", type=float, default=0.18215, help="size of image")
+    parser.add_argument("--num_levels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--nf", type=int, default=256, help="channel of model")
@@ -388,7 +363,11 @@ if __name__ == "__main__":
 
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
 
+    # debugging
+    parser.add_argument("--overfit_exp", action="store_true", default=False)
+
     # training
+    parser.add_argument("--run_id", type=str, default="")
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
     parser.add_argument("--dataset", default="cifar10", help="name of dataset")
     parser.add_argument("--datadir", default="./data")
@@ -411,7 +390,6 @@ if __name__ == "__main__":
 
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
     parser.add_argument("--ema_decay", type=float, default=0.9999, help="decay rate for EMA")
-
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
@@ -424,5 +402,24 @@ if __name__ == "__main__":
     parser.add_argument("--save_ckpt_every", type=int, default=25, help="save ckpt every x epochs")
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
 
+    # sampling arguments
+    parser.add_argument("--first_only", action="store_true", default=False)
+    parser.add_argument("--test_after_train", action="store_true", default=False)
+    parser.add_argument("--use_karras_samplers", action="store_true", default=False)
+    parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
+    parser.add_argument("--method", type=str, default="dopri5", help="solver_method", choices=["dopri5", "dopri8", "adaptive_heun", "bosh3", "euler", "midpoint", "rk4", "heun", "multistep", "stochastic", "dpm"])
+    parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
+    parser.add_argument("--perturb", action="store_true", default=False)
+    parser.add_argument("--num_process_per_node", type=int, default=1, help="number of gpus")
+    parser.add_argument("--epoch_id", type=int, default=1000)
+    parser.add_argument("--master_address", type=str, default="127.0.0.1", help="address for master")
+    parser.add_argument("--master_port", type=str, default="6000", help="port for master")
+    parser.add_argument("--local_rank", type=int, default=0, help="rank of process in the node")
     args = parser.parse_args()
+    accelerator = None
     train(args)
+    if dist.is_initialized():
+        dist.destroy_process_group()  # Destroy existing process group
+    if args.test_after_train:
+        init_processes(0, args.num_process_per_node, sample_and_test, args)

@@ -14,15 +14,15 @@ import torch
 import torch.distributed as dist
 import torchvision
 from ddp_utils import init_processes
-from models.PyramidFlowDiT import create_network
+from models.PyramidFlowDiT import multi_scale_create_network
+from models import create_network as LFM_create_network
 from pytorch_fid.fid_score import calculate_fid_given_paths
 from sampler.karras_sample import karras_sample
 from sampler.random_util import get_generator
 from torch import nn
 from torch.multiprocessing import Process
-from torchdiffeq import odeint_adjoint as odeint
 from tqdm import tqdm
-from dec25_train_edify_image_flow import down, up, TIME_SEG_LARGE, TIME_SEG_SMALL
+from sampler.edify_image_sample import *
 
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
@@ -38,59 +38,6 @@ class NFECount(nn.Module):
     def __call__(self, t, x, *args, **kwargs):
         self.nfe += 1.0
         return self.model(t, x, *args, **kwargs)
-
-
-def sample_from_model(model, noise_gaussian_stage_2, model_kwargs, args):
-    if args.method in ADAPTIVE_SOLVER:
-        options = {
-            "dtype": torch.float64,
-        }
-    else:
-        options = {"step_size": args.step_size, "perturb": args.perturb}
-    if args.compute_nfe:
-        # model.count_nfe = True
-        model = NFECount(model).to(noise_gaussian_stage_2.device)  # count wrapper
-
-    def get_denoiser_by_scale(scale_selector):
-        def denoiser(t, noise):
-            if args.cfg_scale > 1.0:
-                return model.forward_with_cfg(t, noise, scale_selector=scale_selector, **model_kwargs)
-            else:
-                return model(t, noise, scale_selector=scale_selector, **model_kwargs)
-        return denoiser
-    
-    return_images = []
-    # prepare models
-    model_stage_0 = get_denoiser_by_scale(0)
-    model_stage_1 = get_denoiser_by_scale(1)
-    model_stage_2 = get_denoiser_by_scale(2)
-    # generating the lowest scale
-    current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    noise_gaussian_stage_0 = torch.randn_like(down(down(noise_gaussian_stage_2)), device=noise_gaussian_stage_2.device)
-    denoised_scale_0 = odeint(model_stage_0, noise_gaussian_stage_0, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())
-    assert len(denoised_scale_0) == 3, "should have 3 outputs"
-    noise_gaussian_scale_0_t_small, noise_gaussian_scale_0_final = denoised_scale_0[1], denoised_scale_0[-1]
-    noise_gaussian_scale_0_final_full_scale = up(up(noise_gaussian_scale_0_final))
-    return_images.append(noise_gaussian_scale_0_final_full_scale)  # this should be clean lowest scale images
-    # generating the middle scale
-    noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_stage_2), device=noise_gaussian_stage_2.device)
-    renoise_part_before_scale = noise_gaussian_scale_1 - up(down(noise_gaussian_scale_1))
-    noised_image_stage_1 = up(noise_gaussian_scale_0_t_small) + (1 - TIME_SEG_SMALL) * 2 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    denoised_scale_1 = odeint(model_stage_1, noised_image_stage_1, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())
-    assert len(denoised_scale_1) == 3, "should have 3 outputs"
-    noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
-    noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
-    return_images.append(noise_gaussian_scale_1_final_full_scale)
-    renoise_part_before_scale = noise_gaussian_stage_2 - up(down(noise_gaussian_stage_2))
-    noise_stage_2 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE) * 4 * renoise_part_before_scale  # eq 8 of EdifyImage
-    current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_stage_2.dtype, device="cuda")
-    denoised_scale_2_final = odeint(model_stage_2, noise_stage_2, current_t, atol=1e-5, rtol=1e-5, adjoint_params=())[-1]
-    return_images.append(denoised_scale_2_final)
-    
-    if args.compute_nfe:
-        return denoised_scale_2_final, model.nfe
-    return denoised_scale_2_final
 
 
 def sample_from_model_with_fixed_step_solver(model, x, model_kwargs, generator, args):
@@ -114,7 +61,7 @@ def sample_from_model_with_fixed_step_solver(model, x, model_kwargs, generator, 
     return sample
 
 
-def sample_and_test(rank, gpu, args):
+def zelin_test_two_level(rank, gpu, args):
     from diffusers.models import AutoencoderKL
 
     # torch.backends.cuda.matmul.allow_tf32 = True
@@ -144,7 +91,7 @@ def sample_and_test(rank, gpu, args):
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
 
-    model = create_network(args).to(device)
+    model = multi_scale_create_network(args).to(device)
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
 
     # load content model
@@ -155,8 +102,10 @@ def sample_and_test(rank, gpu, args):
             map_location=device,
         )['model_dict']
     else:
+        model_path = "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id)
+        print("Loading model from", model_path)
         ckpt = torch.load(
-            "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id),
+            model_path,
             map_location=device,
         )   # use this to load pretrained official released ckpt
 
@@ -209,7 +158,7 @@ def sample_and_test(rank, gpu, args):
                 model_kwargs = dict(y=y)
 
         if not args.use_karras_samplers:
-            fake_sample = sample_from_model(model, x, model_kwargs, args)
+            fake_sample = edify_image_sample_from_model(model, x, model_kwargs, args, largest_only=True)
         else:
             fake_sample = sample_from_model_with_fixed_step_solve(model, x, model_kwargs, generator, args)
 
@@ -217,7 +166,176 @@ def sample_and_test(rank, gpu, args):
             fake_sample, _ = fake_sample.chunk(2, dim=0)  # Remove null class samples
 
         if args.image_space:
-            fake_image = fake_sample * args.scale_factor
+            fake_image = fake_sample
+        else:
+            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+        return fake_image
+
+    if args.compute_fid:
+        print("Compute fid")
+        # Figure out how many samples we need to generate on each GPU and how many iterations we need to run:
+        n = args.batch_size
+        global_batch_size = n * args.world_size
+        total_samples = int(math.ceil(args.n_sample / global_batch_size) * global_batch_size)
+        if rank == 0:
+            print(f"Total number of images that will be sampled: {total_samples}")
+        assert total_samples % args.world_size == 0, "total_samples must be divisible by world_size"
+        samples_needed_this_gpu = int(total_samples // args.world_size)
+        iters_needed = int(samples_needed_this_gpu // n)
+        pbar = range(iters_needed)
+        pbar = tqdm(pbar) if rank == 0 else pbar
+        total = 0
+
+        for i in pbar:
+            with torch.no_grad():
+                fake_image = run_sampling(args.batch_size, generator)
+                fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
+                for j, x in enumerate(fake_image):
+                    index = j * args.world_size + rank + total
+                    torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
+                if rank == 0:
+                    print("generating batch ", i)
+                total += global_batch_size
+
+        # make sure all processes have finished
+        dist.barrier()
+        if rank == 0:
+            paths = [save_dir, real_img_dir]
+            kwargs = {"batch_size": 200, "device": device, "dims": 2048}
+            print("Calculating FID ...")
+            fid = calculate_fid_given_paths(paths=paths, **kwargs)
+            print("FID = {}".format(fid))
+            if args.output_log:
+                with open(args.output_log, "a") as f:
+                    f.write("Epoch = {}, FID = {}\n".format(args.epoch_id, fid))
+        dist.barrier()
+        if dist.is_initialized():
+            dist.destroy_process_group()
+    else:
+        print("Inference")
+        with torch.no_grad():
+            fake_image = run_sampling(args.batch_size, generator)
+        fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
+        if not args.use_karras_samplers:
+            save_path = "./samples_{}_{}_{}_{}".format(args.dataset, args.method, args.atol, args.rtol)
+        else:
+            save_path = "./samples_{}_{}_{}".format(args.dataset, args.method, args.num_steps)
+        if args.num_classes is not None and args.num_classes > 1:
+            save_path += "_cfg{}".format(args.cfg_scale)
+        save_path += ".jpg"
+
+        torchvision.utils.save_image(fake_image, save_path, padding=0, nrow=8)
+        print("Samples are save at '{}".format(save_path))
+    if dist.is_initialized():
+        dist.destroy_process_group()
+
+
+def sample_and_test(rank, gpu, args):
+    from diffusers.models import AutoencoderKL
+
+    # torch.backends.cuda.matmul.allow_tf32 = True
+    torch.set_grad_enabled(False)
+
+    seed = args.seed + rank
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+    device = torch.device("cuda:{}".format(gpu))
+
+    if args.dataset == "cifar10":
+        real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
+    elif args.dataset == "celeba_256":
+        real_img_dir = "pytorch_fid/celebahq_stat.npy"
+    elif args.dataset == "lsun_church":
+        real_img_dir = "pytorch_fid/lsun_church_stat.npy"
+    elif args.dataset == "ffhq_256":
+        real_img_dir = "pytorch_fid/ffhq_stat.npy"
+    elif args.dataset == "lsun_bedroom":
+        real_img_dir = "pytorch_fid/lsun_bedroom_stat.npy"
+    elif args.dataset in ["latent_imagenet_256", "imagenet_256"]:
+        real_img_dir = "pytorch_fid/imagenet_stat.npy"
+    else:
+        real_img_dir = args.real_img_dir
+
+    to_range_0_1 = lambda x: (x + 1.0) / 2.0
+
+    model = multi_scale_create_network(args).to(device)
+    first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
+
+    # load content model
+    if args.epoch_id < 0:
+        print("Loading content model...")
+        ckpt = torch.load(
+            "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp),
+            map_location=device,
+        )['model_dict']
+    else:
+        model_path = "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id)
+        print("Loading model from", model_path)
+        ckpt = torch.load(
+            model_path,
+            map_location=device,
+        )   # use this to load pretrained official released ckpt
+
+    print("Finish loading model")
+    # loading weights from ddp in single gpu             
+    for key in list(ckpt.keys()):
+        if key.startswith("module."):
+            ckpt[key[7:]] = ckpt.pop(key)
+    model.load_state_dict(ckpt, strict=True)
+    model.eval()
+
+    del ckpt
+
+    iters_needed = args.n_sample // args.batch_size
+    save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+    
+    if args.method in FIXER_SOLVER:
+        save_dir += "_s{}".format(args.num_steps)
+
+    if rank == 0 and not os.path.exists(save_dir):
+        os.makedirs(save_dir)
+
+    # seed generator 
+    # seed should be aligned with rank
+    # as the same seed can cause identical generation on other gpus
+    generator = get_generator(args.generator, args.n_sample, seed)
+
+    def run_sampling(num_samples, generator, cls_index=None):
+        x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
+        if args.num_classes in [None, 1]:
+            model_kwargs = {}
+        else:
+            if cls_index is None:
+                y = generator.randint(0, args.num_classes, (num_samples,), device=device)
+            else:
+                y = torch.ones(num_samples, device=device, dtype=torch.long) * cls_index
+                y = y.long()
+
+            # Setup classifier-free guidance:
+            if args.cfg_scale > 1.0:
+                x = torch.cat([x, x], 0)
+                y_null = (
+                    torch.tensor([args.num_classes - 1] * num_samples, device=device)
+                    if "DiT" in args.model_type
+                    else torch.zeros_like(y)
+                )
+                y = torch.cat([y, y_null], 0)
+                model_kwargs = dict(y=y, cfg_scale=args.cfg_scale)
+            else:
+                model_kwargs = dict(y=y)
+
+        if not args.use_karras_samplers:
+            fake_sample = edify_image_sample_from_model(model, x, model_kwargs, args, largest_only=True)
+        else:
+            fake_sample = sample_from_model_with_fixed_step_solve(model, x, model_kwargs, generator, args)
+
+        if args.cfg_scale > 1.0:
+            fake_sample, _ = fake_sample.chunk(2, dim=0)  # Remove null class samples
+
+        if args.image_space:
+            fake_image = fake_sample
         else:
             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         return fake_image
@@ -435,6 +553,7 @@ if __name__ == "__main__":
     parser.add_argument("--local_rank", type=int, default=0, help="rank of process in the node")
     parser.add_argument("--master_address", type=str, default="127.0.0.1", help="address for master")
     parser.add_argument("--master_port", type=str, default="6000", help="port for master")
+    parser.add_argument("--num_levels", type=int, default=3, help="in channel image")
 
     args = parser.parse_args()
     args.world_size = args.num_proc_node * args.num_process_per_node
@@ -457,4 +576,5 @@ if __name__ == "__main__":
     else:
         print("starting in debug mode")
 
-        init_processes(0, size, sample_and_test, args)
+        # init_processes(0, size, sample_and_test, args)
+        init_processes(0, size, zelin_test_two_level, args)

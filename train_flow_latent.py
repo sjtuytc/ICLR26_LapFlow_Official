@@ -7,6 +7,7 @@
 
 import argparse
 import os
+import hashlib
 import shutil
 from functools import partial
 from time import time
@@ -21,15 +22,23 @@ from accelerate import Accelerator
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
 from EMA import EMA
+from copy import deepcopy
 from models import create_network
 from torchdiffeq import odeint_adjoint as odeint
 import torch.distributed as dist
 from test_flow_latent import sample_from_model
 from diffusers.models import AutoencoderKL
+from collections import OrderedDict
+from sampler.edify_image_sample import up, down
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
+
+
+def generate_run_id(exp_name):
+    # https://stackoverflow.com/questions/16008670/how-to-hash-a-string-into-8-digits
+    return str(int(hashlib.sha256(exp_name.encode('utf-8')).hexdigest(), 16) % 10 ** 8)
 
 
 def get_running_mean(report_dict, loss_name, loss_value, running_mean_factor=0.99):
@@ -47,6 +56,26 @@ def get_weight(model):
     size_all_mb = sum(p.numel() for p in model.parameters()) / 1024**2
     return size_all_mb
 
+ 
+def requires_grad(model, flag=True):
+    """
+    Set requires_grad flag for all parameters in a model.
+    """
+    for p in model.parameters():
+        p.requires_grad = flag
+ 
+
+@torch.no_grad()
+def update_ema(ema_model, model, decay=0.9999):
+    """
+    Step the EMA model towards the current model.
+    """
+    ema_params = OrderedDict(ema_model.named_parameters())
+    model_params = OrderedDict(model.named_parameters())
+ 
+    for name, param in model_params.items():
+        # TODO: Consider applying only to params that require_grad to avoid small numerical changes of pos_embed
+        ema_params[name].mul_(decay).add_(param.data, alpha=1 - decay)
 
 # %%
 def train(args):
@@ -67,7 +96,7 @@ def train(args):
     data_loader = torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=True,
+        shuffle=not args.overfit_exp,
         num_workers=4,
         pin_memory=True,
         drop_last=True,
@@ -89,6 +118,8 @@ def train(args):
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
 
     if args.use_ema:
+        ema = deepcopy(model).to(device)
+        requires_grad(ema, False)
         optimizer = EMA(optimizer, ema_decay=args.ema_decay)
 
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
@@ -105,12 +136,9 @@ def train(args):
             config_dict = vars(args)
             OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
         if not args.close_wandb:
-            date_string = datetime.datetime.now().strftime("%m-%d-%H-%M")
-            experiment_name = date_string + "_" + args.exp
-            wandb_options = {"name": experiment_name}
-            if args.run_id:
-                wandb_options['id'] = args.run_id
-                wandb_options['resume'] = "must"
+            wandb_options = {"name": args.exp}
+            wandb_options['id'] = generate_run_id(args.exp)
+            wandb_options['resume'] = "allow"
             init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
@@ -148,8 +176,25 @@ def train(args):
     log_steps = 0
     report_dict = {}
     start_time = time()
+
+    if args.use_ema:
+        if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
+            model_module = model.module
+        else:
+            model_module = model
+        update_ema(ema, model_module, decay=0)  # Ensure EMA is initialized with synced weights
+        model.train()  # important! This enables embedding dropout for classifier-free guidance
+        ema.eval()  # EMA model should always be in eval mode
+
+    if args.overfit_exp:
+        x_overfit, y_overfit = next(iter(data_loader))
+        x_overfit = x_overfit[0].repeat(batch_size, 1, 1, 1)
+        y_overfit = y_overfit[0].repeat(batch_size)
+
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
+            if args.overfit_exp:
+                x, y = x_overfit, y_overfit
             x_0 = x.to(device, dtype=dtype, non_blocking=True)
             y = None if not use_label else y.to(device, non_blocking=True)
             model.zero_grad()
@@ -164,8 +209,11 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        sample_num = min([8, len(y)])
-                        rand = torch.randn_like(z_0)[:sample_num]
+                        sample_num = min([4, len(y)])
+                        if args.zelin_exp:
+                            rand = down(torch.rand_like(up(z_0)), 2)[:sample_num]
+                        else:
+                            rand = torch.randn_like(z_0)[:sample_num]
                         if y is not None:
                             class_sample = y[:sample_num]
                         else:
@@ -225,7 +273,10 @@ def train(args):
             # sample t
             t = torch.rand((z_0.size(0),), dtype=dtype, device=device)
             t = t.view(-1, 1, 1, 1)
-            z_1 = torch.randn_like(z_0)
+            if args.zelin_exp:
+                z_1 = down(torch.rand_like(up(z_0)), 2)
+            else:
+                z_1 = torch.randn_like(z_0)
             # 1 is real noise, 0 is real data
             z_t = (1 - t) * z_0 + (1e-5 + (1 - 1e-5) * t) * z_1
             u = (1 - 1e-5) * z_1 - z_0
@@ -251,7 +302,6 @@ def train(args):
                     # Reset monitoring variables:
                     log_steps = 0
                     start_time = time()
-
         if not args.no_lr_decay:
             scheduler.step()
 
@@ -339,6 +389,7 @@ if __name__ == "__main__":
     parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
     parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
+    parser.add_argument("--overfit_exp", action="store_true", default=False)
 
     # training
     parser.add_argument("--run_id", type=str, default="")
@@ -378,6 +429,7 @@ if __name__ == "__main__":
 
     # sampling arguments
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
+    parser.add_argument("--zelin_exp", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--method", type=str, default="dopri5", help="solver_method", choices=["dopri5", "dopri8", "adaptive_heun", "bosh3", "euler", "midpoint", "rk4", "heun", "multistep", "stochastic", "dpm"])
