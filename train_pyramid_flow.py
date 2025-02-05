@@ -94,11 +94,6 @@ def train(args):
 
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
 
-    if args.use_ema:
-        ema = deepcopy(model).to(device)
-        requires_grad(ema, False)
-        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
-
     lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
 
     data_loader, model, optimizer, lr_scheduler = accelerator.prepare(data_loader, model, optimizer, lr_scheduler)
@@ -152,6 +147,11 @@ def train(args):
     report_dict = {}
     start_time = time()
 
+    if args.overfit_exp:
+        x_overfit, y_overfit = next(iter(data_loader))
+        x_overfit = x_overfit[0].repeat(batch_size, 1, 1, 1)
+        y_overfit = y_overfit[0].repeat(batch_size)
+
     start_times = args.start_times
     num_stages = len(start_times)
     data_sampler = DataSampler(num_stages=num_stages,
@@ -160,20 +160,13 @@ def train(args):
                               image_size=args.image_size//args.f,
                               num_channels=args.num_in_channels)
 
-    if args.use_ema:
-        if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
-            model_module = model.module
-        else:
-            model_module = model
-        update_ema(ema, model_module, decay=0)  # Ensure EMA is initialized with synced weights
-        model.train()  # important! This enables embedding dropout for classifier-free guidance
-        ema.eval()  # EMA model should always be in eval mode
-
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
             x_0 = x.to(device, dtype=dtype, non_blocking=True)
             y = y.to(device, non_blocking=True)
-            model.zero_grad()
+            if args.overfit_exp:
+                x_0, y = x_overfit, y_overfit
+            optimizer.zero_grad()
             if args.image_space:
                 z_0 = x_0
             else:
@@ -184,32 +177,12 @@ def train(args):
                     with torch.no_grad():
                         torch.manual_seed(0)
                         sample_num = min([4, len(y)])
-                        rand = torch.randn_like(z_0)[:sample_num]
-                        if y is not None:
-                            class_sample = y[:sample_num]
-                        else:
-                            class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
                         fake_sample_w_o_cfg = data_sampler.generate(model, batch_size=sample_num) # sample_from_model(model, rand, {"y": class_sample}, args)[-1]
-                        if args.num_classes > 1:  # only open CFG when there are more than one class
-                            if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
-                                model_module = model.module
-                            else:
-                                model_module = model
-                            args.cfg_scale = 1.5  # open cfg
-                            rand = torch.cat([rand, rand], 0)
-                            y_null = torch.tensor([args.num_classes] * sample_num, device=device) if "DiT" in args.model_type else torch.zeros_like(y)
-                            class_sample = torch.cat([class_sample, y_null], 0)
-                            model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
-                            fake_sample_cfg = sample_from_model(model_module, rand, model_kwargs, args)[-1]
-                            fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
-                            fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
-                        else:
-                            fake_sample = fake_sample_w_o_cfg
                         if args.image_space:
-                            fake_image = fake_sample
+                            fake_image = fake_sample_w_o_cfg
                         else:
-                            fake_image = vae.decode(fake_sample / args.scale_factor).sample
+                            fake_image = vae.decode(fake_sample_w_o_cfg / args.scale_factor).sample
                     wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
                     wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
@@ -231,21 +204,15 @@ def train(args):
                         torch.save(content, os.path.join(exp_path, "content.pth"))
 
                 if epoch % args.save_ckpt_every == 0:
-                    if args.use_ema:
-                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
-
                     torch.save(
                         model.state_dict(),
                         os.path.join(exp_path, "model_{}.pth".format(epoch)),
                     )
-                    if args.use_ema:
-                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
 
             # sample stage
             stage = torch.randint(0, num_stages, (1,)).item()
             z_t, u_t, t = data_sampler.add_pyramid_noise(z_0, stage)
             # estimate velocity
-            print('Stage sampled:', stage)
             v_t = model(t.squeeze(), z_t, y, scale_selector=stage)
             loss = F.mse_loss(v_t, u_t)
             accelerator.backward(loss)
@@ -267,8 +234,6 @@ def train(args):
                     # Reset monitoring variables:
                     log_steps = 0
                     start_time = time()
-            if args.overfit_exp:
-                break
         if not args.no_lr_decay:
             lr_scheduler.step()
 
