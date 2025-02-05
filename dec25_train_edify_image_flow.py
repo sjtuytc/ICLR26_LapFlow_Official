@@ -242,7 +242,7 @@ def train(args):
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
                     accelerator.print(f"Saved image at path {image_save_path}.")
-                save_model_state_dict = training_model.state_dict() if not args.use_ema else ema.state_dict()
+                save_model_state_dict = training_model_module.state_dict() if not args.use_ema else ema.state_dict()
                 content = {
                         "epoch": epoch + 1,
                         "global_step": global_step,
@@ -284,7 +284,11 @@ def train(args):
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             if args.use_ema:
-                update_ema(ema, training_model_module)
+                if isinstance(training_model, torch.nn.DataParallel) or isinstance(training_model, torch.nn.parallel.DistributedDataParallel):
+                    training_model_module = training_model.module
+                else:
+                    training_model_module = training_model
+                update_ema(ema, training_model_module, decay=args.ema_decay)
             global_step += 1
             log_steps += 1
             if iteration % 100 == 0:
@@ -416,7 +420,7 @@ if __name__ == "__main__":
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
 
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
-    parser.add_argument("--ema_decay", type=float, default=0.9999, help="decay rate for EMA")
+    parser.add_argument("--ema_decay", type=float, default=0.9, help="decay rate for EMA")
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
