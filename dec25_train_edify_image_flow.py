@@ -18,10 +18,10 @@ import wandb
 import torch.nn.functional as F
 import torch.optim as optim
 import torchvision
+from copy import deepcopy
 from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
-from EMA import EMA
 from models.PyramidFlowDiT import multi_scale_create_network
 from models import create_network as single_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
@@ -33,6 +33,7 @@ from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
 import torch.distributed as dist
+from collections import OrderedDict
 
 
 # faster training
@@ -40,6 +41,19 @@ torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
 
+@torch.no_grad()
+def update_ema(ema_model, model, decay=0.9999):
+    """
+    Step the EMA model towards the current model.
+    """
+    ema_params = OrderedDict(ema_model.named_parameters())
+    model_params = OrderedDict(model.named_parameters())
+ 
+    for name, param in model_params.items():
+        # TODO: Consider applying only to params that require_grad to avoid small numerical changes of pos_embed
+        ema_params[name].mul_(decay).add_(param.data, alpha=1 - decay)
+        
+        
 def train(args):
     global accelerator
     from diffusers.models import AutoencoderKL
@@ -110,13 +124,8 @@ def train(args):
     accelerator.print("Training model size: {:.3f}MB".format(total_weights))
 
     optimizer = optim.AdamW(training_model.parameters(), lr=args.lr, weight_decay=0.0)
-
-    if args.use_ema: # todo: not implemented yet
-        optimizer = EMA(optimizer, ema_decay=args.ema_decay)
-
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
     data_loader, training_model, optimizer, scheduler = accelerator.prepare(data_loader, training_model, optimizer, scheduler)
-
 
     if accelerator.is_main_process:
         if not os.path.exists(exp_path):
@@ -147,6 +156,18 @@ def train(args):
         raise NotImplementedError("Load from ckpt is not supported now")
     else:
         global_step, epoch, init_epoch = 0, 0, 0
+
+    if args.use_ema:
+        if isinstance(training_model, torch.nn.DataParallel) or isinstance(training_model, torch.nn.parallel.DistributedDataParallel):
+            training_model_module = training_model.module
+        else:
+            training_model_module = training_model
+        ema = deepcopy(training_model_module).to(device, dtype=dtype)
+        for param in ema.parameters():
+            param.requires_grad = False
+        update_ema(ema, training_model_module, decay=0)
+        training_model.train()
+        ema.eval()
 
     use_label = True # only support use label for now
     is_latent_data = True if "latent" in args.dataset else False
@@ -187,11 +208,12 @@ def train(args):
                         else:
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
+                        sample_model = ema if args.use_ema else training_model
                         if scale_selector == 1:  # assume two levels here
-                            training_models = [training_model]
+                            sample_models_allscale = [sample_model]
                         else:
-                            training_models = [training_model, smallest_model]
-                        fake_sample_w_o_cfg = edify_image_sample_from_model(training_models, scale_selector, rand, {"y": class_sample}, args)
+                            sample_models_allscale = [sample_model, smallest_model]
+                        fake_sample_w_o_cfg = edify_image_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
@@ -218,11 +240,12 @@ def train(args):
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
                     accelerator.print(f"Saved image at path {image_save_path}.")
+                save_model_state_dict = training_model.state_dict() if not args.use_ema else ema.state_dict()
                 content = {
                         "epoch": epoch + 1,
                         "global_step": global_step,
                         "args": args,
-                        f"model_scale_{scale_selector}_dict": training_model.state_dict(), 
+                        f"model_scale_{scale_selector}_dict": save_model_state_dict, 
                         "optimizer_dict": optimizer.state_dict(),
                         "scheduler_dict": scheduler.state_dict()
                         }
@@ -232,11 +255,7 @@ def train(args):
                         torch.save(content, os.path.join(exp_path, f"content_scale_{scale_selector}.pth"))
 
                 if epoch % args.save_ckpt_every == 0:
-                    if args.use_ema:
-                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
-                    if args.use_ema:
-                        optimizer.swap_parameters_with_ema(store_params_in_ema=True)
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
@@ -262,6 +281,8 @@ def train(args):
             report_dict[f"loss_scale_{scale_selector}"] = loss.item()
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
+            if args.use_ema:
+                update_ema(ema, training_model_module)
             global_step += 1
             log_steps += 1
             if iteration % 100 == 0:
