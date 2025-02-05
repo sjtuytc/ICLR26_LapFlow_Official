@@ -81,7 +81,7 @@ def train(args):
         pin_memory=True,
         drop_last=True,
     )
-    exp = args.exp
+    exp = args.exp + f"_scale_{args.scale_selector}"
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
 
@@ -91,8 +91,9 @@ def train(args):
         training_model = single_scale_create_network(args).to(device, dtype=dtype)
     else:
         assert args.num_levels == 2, "Only support two levels for now"
-        smallest_model = os.path.join(exp_path, f"content_scale_1.pth")
-        smallest_scale_ckpt = torch.load(smallest_model, map_location=device)[f'model_scale_1_dict']
+        smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
+        smallest_model = os.path.join(smallest_model_exp_path, f"content.pth")
+        smallest_scale_ckpt = torch.load(smallest_model, map_location=device)[f'model_dict']
         for key in list(smallest_scale_ckpt.keys()):
             if key.startswith("module."):
                 smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
@@ -140,12 +141,12 @@ def train(args):
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
     accelerator.print("Exp path:", exp_path)
 
-    checkpoint_file = os.path.join(exp_path, f"content_scale_{scale_selector}.pth")
+    checkpoint_file = os.path.join(exp_path, f"content.pth")
     if args.resume or os.path.exists(checkpoint_file):
         checkpoint = torch.load(checkpoint_file, map_location=device)
         init_epoch = checkpoint["epoch"]
         epoch = init_epoch
-        training_model.load_state_dict(checkpoint[f"model_scale_{scale_selector}_dict"])  
+        training_model.load_state_dict(checkpoint[f"model_dict"])  
         optimizer.load_state_dict(checkpoint[f"optimizer_dict"])
         scheduler.load_state_dict(checkpoint[f"scheduler_dict"])
         global_step = checkpoint["global_step"]
@@ -245,14 +246,14 @@ def train(args):
                         "epoch": epoch + 1,
                         "global_step": global_step,
                         "args": args,
-                        f"model_scale_{scale_selector}_dict": save_model_state_dict, 
+                        f"model_dict": save_model_state_dict, 
                         "optimizer_dict": optimizer.state_dict(),
                         "scheduler_dict": scheduler.state_dict()
                         }
                 if args.save_content:
                     if epoch % args.save_content_every == 0:
                         accelerator.print("Saving content.")
-                        torch.save(content, os.path.join(exp_path, f"content_scale_{scale_selector}.pth"))
+                        torch.save(content, os.path.join(exp_path, f"content.pth"))
 
                 if epoch % args.save_ckpt_every == 0:
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
