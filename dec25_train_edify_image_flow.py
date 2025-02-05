@@ -126,7 +126,6 @@ def train(args):
 
     optimizer = optim.AdamW(training_model.parameters(), lr=args.lr, weight_decay=0.0)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
-    data_loader, training_model, optimizer, scheduler = accelerator.prepare(data_loader, training_model, optimizer, scheduler)
 
     if accelerator.is_main_process:
         if not os.path.exists(exp_path):
@@ -134,8 +133,8 @@ def train(args):
             config_dict = vars(args)
             OmegaConf.save(config_dict, os.path.join(exp_path, "config.yaml"))
         if not args.close_wandb:
-            wandb_options = {"name": args.exp}
-            wandb_options['id'] = generate_run_id(args.exp)
+            wandb_options = {"name": exp}
+            wandb_options['id'] = generate_run_id(exp)
             wandb_options['resume'] = "allow"
             init_kwargs = {"wandb": wandb_options}
             accelerator.init_trackers(project_name="multidim_diffusion", init_kwargs=init_kwargs)
@@ -157,6 +156,8 @@ def train(args):
         raise NotImplementedError("Load from ckpt is not supported now")
     else:
         global_step, epoch, init_epoch = 0, 0, 0
+
+    data_loader, training_model, optimizer, scheduler = accelerator.prepare(data_loader, training_model, optimizer, scheduler)
 
     if args.use_ema:
         if isinstance(training_model, torch.nn.DataParallel) or isinstance(training_model, torch.nn.parallel.DistributedDataParallel):
