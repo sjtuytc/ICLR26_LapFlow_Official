@@ -34,11 +34,12 @@ from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
 import torch.distributed as dist
 from collections import OrderedDict
-
+import os
 
 # faster training
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
+os.environ['WANDB_INIT_TIMEOUT'] = '600'
 
 
 @torch.no_grad()
@@ -237,11 +238,16 @@ def train(args):
                             fake_image = fake_sample
                         else:
                             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
-                    wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
-                    wandb_tracker.log({"samples": wandb.Image(fake_image[:sample_num])}, step=global_step)
+                    if not args.close_wandb:
+                        wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
+                        wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
                     image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
                     accelerator.print(f"Saved image at path {image_save_path}.")
+                if isinstance(training_model, torch.nn.DataParallel) or isinstance(training_model, torch.nn.parallel.DistributedDataParallel):
+                    training_model_module = training_model.module
+                else:
+                    training_model_module = training_model
                 save_model_state_dict = training_model_module.state_dict() if not args.use_ema else ema.state_dict()
                 content = {
                         "epoch": epoch + 1,
