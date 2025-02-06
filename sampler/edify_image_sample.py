@@ -90,7 +90,8 @@ def edify_image_sample_from_model(models, scale_selector, noise_gaussian_scale_0
             current_t = torch.tensor([0.0, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
             noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_scale_0, 2))
             denoised_scale_1 = partial_odeint(model_stage_1, noise_gaussian_scale_1, current_t, adjoint_params=model_stage_1_parameters)
-            denoised_scale_0_final = up(denoised_scale_1[-1])
+            denoised_scale_0_final = denoised_scale_1[-1]
+            # denoised_scale_0_final = up(denoised_scale_1[-1])
             return_images.append(denoised_scale_0_final)
         else:
             model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1])
