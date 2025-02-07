@@ -15,7 +15,7 @@ import torch.distributed as dist
 import torchvision
 from ddp_utils import init_processes
 from models.PyramidFlowDiT import multi_scale_create_network
-from models import create_network as LFM_create_network
+from models import create_network as single_scale_create_network
 from pytorch_fid.fid_score import calculate_fid_given_paths
 from sampler.karras_sample import karras_sample
 from sampler.random_util import get_generator
@@ -90,34 +90,49 @@ def zelin_test_two_level(rank, gpu, args):
         real_img_dir = args.real_img_dir
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-
-    model = multi_scale_create_network(args).to(device)
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
+    parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
+    dtype = torch.float32
 
-    # load content model
+    # load smallest model (content model)
+    model_scale_1_exp_path = os.path.join(parent_dir, args.exp + f"_scale_1")
+    model_scale_1 = os.path.join(model_scale_1_exp_path, f"content.pth")
+    model_scale_1_ckpt = torch.load(model_scale_1, map_location=device)[f'model_dict']
+    for key in list(model_scale_1_ckpt.keys()):
+        if key.startswith("module."):
+            model_scale_1_ckpt[key[7:]] = model_scale_1_ckpt.pop(key)
+    args.image_size = args.image_size // 2
+    model_scale_1 = single_scale_create_network(args).to(device)
+    model_scale_1.load_state_dict(model_scale_1_ckpt, strict=True)
+    model_scale_1.eval()
+    for param in model_scale_1.parameters():
+        param.requires_grad = False
+    args.image_size = args.image_size * 2
+    # load model scale 0
+    model_scale_0 = single_scale_create_network(args).to(device, dtype=dtype)
+    model_scale_0_exp_path = os.path.join(parent_dir, args.exp + f"_scale_0")
     if args.epoch_id < 0:
         print("Loading content model...")
-        ckpt = torch.load(
-            "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp),
+        model_scale_0_ckpt = torch.load(
+           os.path.join(model_scale_0_exp_path, f"content.pth"),
             map_location=device,
         )['model_dict']
     else:
-        model_path = "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id)
+        model_path = os.path.join(model_scale_0_exp_path, f"model_{args.epoch_id}.pth")
         print("Loading model from", model_path)
-        ckpt = torch.load(
+        model_scale_0_ckpt = torch.load(
             model_path,
             map_location=device,
         )   # use this to load pretrained official released ckpt
-
     print("Finish loading model")
     # loading weights from ddp in single gpu             
-    for key in list(ckpt.keys()):
+    for key in list(model_scale_0_ckpt.keys()):
         if key.startswith("module."):
-            ckpt[key[7:]] = ckpt.pop(key)
-    model.load_state_dict(ckpt, strict=True)
-    model.eval()
-
-    del ckpt
+            model_scale_0_ckpt[key[7:]] = model_scale_0_ckpt.pop(key)
+    model_scale_0.load_state_dict(model_scale_0_ckpt, strict=True)
+    model_scale_0.eval()
+    for param in model_scale_0.parameters():
+        param.requires_grad = False
 
     iters_needed = args.n_sample // args.batch_size
     save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
@@ -157,8 +172,9 @@ def zelin_test_two_level(rank, gpu, args):
             else:
                 model_kwargs = dict(y=y)
 
+        sample_models = [model_scale_0, model_scale_1]
         if not args.use_karras_samplers:
-            fake_sample = edify_image_sample_from_model(model, x, model_kwargs, args, largest_only=True)
+            fake_sample = edify_image_sample_from_model(sample_models, args.num_levels - 1, x, model_kwargs, args, largest_only=True)
         else:
             fake_sample = sample_from_model_with_fixed_step_solve(model, x, model_kwargs, generator, args)
 
