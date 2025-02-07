@@ -56,6 +56,15 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_
     --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1 --num_levels 2 --time_seg_small 0.9 --scale_selector 1
 
+# [test][Edify Image DiT - Two Levels][Celeb][8GPUs][Note n_sample is important]
+python dec28_test_edify_image_flow.py --exp Feb5LatentEdify \
+        --dataset celeba_256 --batch_size 64 \
+        --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
+        --nf 256 --num_res_blocks 2 --ch_mult 1 2 3 4\
+        --master_port 13344 --num_process_per_node 8 \
+        --method dopri5 --num_steps 50 --attn_resolution 16 8 4 \
+        --model_type DiT-L/2 --num_classes 1 --label_dropout 0. --compute_fid --n_sample 50000 --cfg_scale 1.0 --epoch_id 400 --num_levels 2 --time_seg_small 0.9
+
 # [train][Edify Image DiT - Two Levels][Celeb128x128][8GPUs][w/ EMA]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp Feb5TwoStageSeparationEMA \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
