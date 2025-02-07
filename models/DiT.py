@@ -16,6 +16,23 @@ import torch
 import torch.nn as nn
 from timm.models.vision_transformer import Attention, Mlp, PatchEmbed
 
+def create_network(config):
+    if "DiT" not in config.model_type:
+        raise RuntimeError("Only DiT models are supported when calling this function.")
+
+    current_size = config.image_size // config.f  # 32 for latent
+    num_stages = config.num_levels
+    image_resolutions = []
+    for _ in range(num_stages):
+        image_resolutions.append(current_size)
+        current_size //= 2
+
+    return FullySplitDiT(image_resolutions=image_resolutions,
+                         model_type=config.model_type,
+                         in_channels=config.num_in_channels,
+                         label_dropout=config.label_dropout,
+                         num_classes=config.num_classes,)
+
 
 def modulate(x, shift, scale):
     return x * (1 + scale.unsqueeze(1)) + shift.unsqueeze(1)
@@ -24,6 +41,33 @@ def modulate(x, shift, scale):
 #################################################################################
 #               Embedding Layers for Timesteps and Class Labels                 #
 #################################################################################
+
+class FullySplitDiT(nn.Module):
+    def __init__(self, image_resolutions, model_type=None, patch_size=2, in_channels=4, hidden_size=1152, depth=28, num_heads=16, mlp_ratio=4.0, label_dropout=0.1, num_classes=1000, learn_sigma=False,):
+        super().__init__()
+        self.num_stages = len(image_resolutions)
+        if model_type is not None:
+            self.models = [DiT_models[model_type](
+                            img_resolution=res,
+                            in_channels=in_channels,
+                            label_dropout=label_dropout,
+                            num_classes=num_classes,
+                            ) for res in image_resolutions]
+        else:
+            self.models = [     DiT(img_resolution=res,
+                                patch_size=patch_size,
+                                in_channels=in_channels,
+                                hidden_size=hidden_size,
+                                depth=depth,
+                                num_heads=num_heads,
+                                mlp_ratio=mlp_ratio,
+                                label_dropout=label_dropout,
+                                num_classes=num_classes,
+                                learn_sigma=learn_sigma,) for res in image_resolutions]
+    
+    def forward(self, t, x, y=None, scale_selector=None):
+        assert scale_selector is not None, "scale selector required"
+        return self.models[scale_selector](t, x, y)
 
 
 class TimestepEmbedder(nn.Module):
