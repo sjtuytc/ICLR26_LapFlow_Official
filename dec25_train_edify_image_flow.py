@@ -27,7 +27,7 @@ from models import create_network as single_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
-from dec28_test_edify_image_flow import sample_and_test
+from dec28_test_edify_image_flow import zelin_test_two_level
 from sampler.edify_image_sample import edify_image_sample_from_model, generate_xt_and_u
 from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
@@ -460,4 +460,4 @@ if __name__ == "__main__":
     if dist.is_initialized():
         dist.destroy_process_group()  # Destroy existing process group
     if args.test_after_train:
-        init_processes(0, args.num_process_per_node, sample_and_test, args)
+        init_processes(0, args.num_process_per_node, zelin_test_two_level, args)
