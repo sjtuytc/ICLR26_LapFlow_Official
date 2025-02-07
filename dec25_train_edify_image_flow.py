@@ -88,7 +88,8 @@ def train(args):
 
     scale_selector = args.scale_selector
     if scale_selector == args.num_levels - 1:  # training smallest scale
-        args.image_size = args.image_size // 2
+        if not args.use_lfm:
+            args.image_size = args.image_size // 2
         training_model = single_scale_create_network(args).to(device, dtype=dtype)
     else:
         assert args.num_levels == 2, "Only support two levels for now"
@@ -216,7 +217,7 @@ def train(args):
                             sample_models_allscale = [sample_model]
                         else:
                             sample_models_allscale = [sample_model, smallest_model]
-                        fake_sample_w_o_cfg = edify_image_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args)
+                        fake_sample_w_o_cfg = edify_image_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
@@ -280,7 +281,7 @@ def train(args):
             else:
                 raise NotImplementedError()
             t = t.view(-1, 1, 1, 1)
-            u, x_t = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, num_levels=args.num_levels)
+            u, x_t = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, num_levels=args.num_levels, use_lfm=args.use_lfm)
             # estimate velocity
             v = training_model(t.squeeze(), x_t, y)
             loss = F.mse_loss(v, u)
@@ -430,6 +431,7 @@ if __name__ == "__main__":
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
+    parser.add_argument("--use_lfm", action="store_true", default=False)
     parser.add_argument(
         "--save_content_every",
         type=int,
