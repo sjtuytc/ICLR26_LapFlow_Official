@@ -36,17 +36,16 @@ def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, u
     assert scale_selector in [0, 1, 2], "scale selector should be 0, 1, or 2"
     z_1_all_scales = generate_laplacian_pyramid(z_1_data, num_levels)
     if num_levels == 2:
+        z_0_noise = torch.randn_like(z_1_data)
         if scale_selector == 1:
             if use_lfm:
-                z_0_noise = torch.randn_like(z_1_data)
                 mu_k_x_1_data = t * z_1_data
                 d_mu_k_dt = z_1_data
             else:
-                z_0_noise = torch.randn_like(down(z_1_data, 2))
+                z_0_noise = down(z_0_noise, 2)
                 mu_k_x_1_data = t * z_1_all_scales[1]  # eq 3.1
                 d_mu_k_dt = z_1_all_scales[1]
         else:  # scale_selector = 0
-            z_0_noise = torch.randn_like(z_1_data)
             mu_k_x_1_data = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + t * up(z_1_all_scales[1])
             d_mu_k_dt = 1 / (1 - time_seg_small) * z_1_all_scales[0] + up(z_1_all_scales[1])
     else:
@@ -96,7 +95,7 @@ def edify_image_sample_from_model(models, scale_selector, noise_gaussian_scale_0
             if use_lfm:
                 noise_gaussian_scale_1 = torch.randn_like(noise_gaussian_scale_0)
             else:
-                noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_scale_0, 2))
+                noise_gaussian_scale_1 = down(noise_gaussian_scale_0, 2)
             denoised_scale_1 = partial_odeint(model_stage_1, noise_gaussian_scale_1, current_t, adjoint_params=model_stage_1_parameters)
             denoised_scale_0_final = denoised_scale_1[-1]
             return_images.append(denoised_scale_0_final)
@@ -105,7 +104,7 @@ def edify_image_sample_from_model(models, scale_selector, noise_gaussian_scale_0
             model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0])
             # generating the lowest scale
             current_t = torch.tensor([0.0, args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            noise_gaussian_scale_1 = torch.randn_like(down(noise_gaussian_scale_0, 2))
+            noise_gaussian_scale_1 = down(noise_gaussian_scale_0, 2)
             denoised_scale_1 = partial_odeint(model_stage_1, noise_gaussian_scale_1, current_t, adjoint_params=model_stage_1_parameters)  # eq 10
             assert len(denoised_scale_1) == 3, "should have 3 outputs"
             return_images.append(up(denoised_scale_1[-1]))

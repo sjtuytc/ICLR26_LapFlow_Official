@@ -350,7 +350,7 @@ if __name__ == "__main__":
     parser.add_argument("--scale_selector", type=int, default=0, help="select one scale here")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="out channel image")
-    # parser.add_argument("--nf", type=int, default=256, help="channel of model")
+    parser.add_argument("--nf", type=int, default=256, help="channel of model")
     parser.add_argument(
         "--num_res_blocks",
         type=int,
