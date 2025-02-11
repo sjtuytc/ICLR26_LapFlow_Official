@@ -23,6 +23,10 @@ from torch import nn
 from torch.multiprocessing import Process
 from tqdm import tqdm
 from sampler.upsampler_sample import NFECount, ADAPTIVE_SOLVER,FIXER_SOLVER, upsampler_sample_from_model
+import lmdb
+import torchvision.transforms as transforms
+import io
+from datasets_prep.lmdb_datasets import LMDBDataset
 
 
 def zelin_test_two_level(rank, gpu, args):
@@ -41,7 +45,25 @@ def zelin_test_two_level(rank, gpu, args):
     if args.dataset == "cifar10":
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
-        real_img_dir = "pytorch_fid/celebahq_stat.npy"
+        if args.image_size == 256:
+            real_img_dir = "pytorch_fid/celebahq_stat.npy"
+        else:
+            assert args.image_size == 128, "Only support 128x128 CelebA"
+            data_dir = "data/celeba-lmdb"
+            real_img_dir = "data/celeba_128"
+            if not os.path.exists(real_img_dir):
+                os.makedirs(real_img_dir, exist_ok=True)
+                train_transform = transforms.Compose(
+                    [
+                        transforms.Resize(args.image_size),
+                    ]
+                )
+                dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)
+                for idx, one_d in enumerate(dataset):
+                    if idx >= len(dataset):
+                        break
+                    img = one_d[0]
+                    img.save(os.path.join(real_img_dir, f"{idx}.jpg"))
     elif args.dataset == "lsun_church":
         real_img_dir = "pytorch_fid/lsun_church_stat.npy"
     elif args.dataset == "ffhq_256":

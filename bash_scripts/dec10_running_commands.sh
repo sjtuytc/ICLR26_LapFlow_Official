@@ -144,38 +144,38 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_
     --save_content --save_content_every 1 \
     --use_grad_checkpointing --image_space --zelin_exp
 
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp C6f_DiT_64_res_wo_down \
+# [train][Flow Matching UNet][Celeb128x128][8GPUs]
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp Feb10fLFM_UNet128 \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
-    --image_size 64 --f 1 --num_in_channels 3 --num_out_channels 3 \
+    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
-    --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
-    --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 2 \
-    --use_grad_checkpointing --image_space
+    --lr 2e-5 --scale_factor 0.18215 --no_lr_decay \
+    --num_classes 1 --label_dropout 0.0 \
+    --save_content --save_content_every 2 --image_space --use_origin_adm
 
 # [Overfit Exp Only][train][LFM DiT][Celeb128x128][8GPUs]
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp OverFitC6_LFM \
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 train_flow_latent.py --exp OverFitC6_LFM_UNet \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 500 \
     --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1 --image_space --overfit_exp
+    --save_content --save_content_every 1 --image_space --overfit_exp --use_origin_adm
 
 # [Overfit Exp Only][Edify Image DiT - Two Levels][Celeb][1GPU]
-accelerate launch --multi_gpu --num_processes 8 --main_process_port 12445 dec25_train_edify_image_flow.py --exp OverFitC7_Edify \
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12445 dec25_train_edify_image_flow.py --exp OverFitC7_Edify_UNet \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
     --batch_size 32 --num_epoch 1500 \
     --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
     --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1 --image_space --num_levels 2 --overfit_exp
+    --save_content --save_content_every 1 --image_space --num_levels 2 --overfit_exp --use_origin_adm  --scale_selector 1
 
 # [test][LFM DiT][Celeb 128][8 GPUs]
-python test_flow_latent.py --exp C2BaselineF_jan28_LFM \
+MKL_NUM_THREADS=1 python test_flow_latent.py --exp C2BaselineF_jan28_LFM \
         --dataset celeba_256 --batch_size 64 --epoch_id 475 \
         --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 --image_space\
         --nf 256 --num_res_blocks 2 \

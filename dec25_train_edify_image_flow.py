@@ -125,8 +125,10 @@ def train(args):
     accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
     total_weights = sum([get_weight(model) for model in [training_model]])
     accelerator.print("Training model size: {:.3f}MB".format(total_weights))
-
-    optimizer = optim.AdamW(training_model.parameters(), lr=args.lr, weight_decay=0.0)
+    if args.use_origin_adm:
+        optimizer = optim.Adam(training_model.parameters(), lr=args.lr, weight_decay=0.0)
+    else:
+        optimizer = optim.AdamW(training_model.parameters(), lr=args.lr, weight_decay=0.0)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
 
     if accelerator.is_main_process:

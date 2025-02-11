@@ -227,11 +227,12 @@ def zelin_test_two_level(rank, gpu, args):
 
         for i in pbar:
             with torch.no_grad():
-                fake_image = run_sampling(args.batch_size, generator)
-                fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
-                for j, x in enumerate(fake_image):
-                    index = j * args.world_size + rank + total
-                    torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
+                if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
+                    fake_image = run_sampling(args.batch_size, generator)
+                    fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
+                    for j, x in enumerate(fake_image):
+                        index = j * args.world_size + rank + total
+                        torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
                 if rank == 0:
                     print("generating batch ", i)
                 total += global_batch_size

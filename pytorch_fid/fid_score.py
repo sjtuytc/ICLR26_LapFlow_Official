@@ -277,7 +277,7 @@ def calculate_fid_given_paths(paths, batch_size, device, dims, resize=0):
 
     m1, s1 = compute_statistics_of_path(paths[0], model, batch_size, dims, device, resize)
     m2, s2 = compute_statistics_of_path(paths[1], model, batch_size, dims, device, resize)
-
+    print("Finishing computing statistics of two paths ...")
     del model
     fid_value = calculate_frechet_distance(m1, s1, m2, s2)
     return fid_value
