@@ -188,7 +188,7 @@ def sample_and_test(rank, gpu, args):
 
     def run_sampling(num_samples, generator, cls_index=None):
         x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
-        if args.num_classes in [None, 1]:
+        if args.num_classes in [None]:    # Zelin modified
             model_kwargs = {}
         else:
             if cls_index is None:

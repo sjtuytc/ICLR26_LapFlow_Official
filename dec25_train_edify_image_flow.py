@@ -186,6 +186,7 @@ def train(args):
         x_overfit = x_overfit[0].repeat(batch_size, 1, 1, 1)
         y_overfit = y_overfit[0].repeat(batch_size)
 
+    best_epoch_loss, train_epoch_loss = 10000000.0, 10000000.0
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
             if args.overfit_exp:
@@ -260,13 +261,20 @@ def train(args):
                         "optimizer_dict": optimizer.state_dict(),
                         "scheduler_dict": scheduler.state_dict()
                         }
-                if args.save_content:
-                    if epoch % args.save_content_every == 0:
-                        accelerator.print("Saving content.")
-                        torch.save(content, os.path.join(exp_path, f"content.pth"))
-
+                if args.save_content and epoch % args.save_content_every == 0:
+                    accelerator.print("Saving content.")
+                    tmp_path = os.path.join(exp_path, f"content_tmp.pth")
+                    content_save_path = os.path.join(exp_path, f"content.pth")
+                    torch.save(content, tmp_path)
+                    os.replace(tmp_path, content_save_path)
+                
+                if train_epoch_loss < best_epoch_loss:
+                    best_epoch_loss = train_epoch_loss
+                    torch.save(content, os.path.join(exp_path, "best_model.pth"))
+                
                 if epoch % args.save_ckpt_every == 0:
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
+                train_epoch_loss = 0.0
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
@@ -288,7 +296,13 @@ def train(args):
             v = training_model(t.squeeze(), x_t, y)
             loss = F.mse_loss(v, u)
             loss.backward()
-            report_dict = {"loss": loss.item(), "epoch": epoch}
+            grad_norm = 0.0
+            for p in training_model.parameters():
+                if p.grad is not None:
+                    grad_norm += p.grad.data.norm(2).item() ** 2
+            grad_norm = grad_norm ** 0.5
+            train_epoch_loss += loss.item()
+            report_dict = {"loss": loss.item(), "epoch": epoch, "grad_norm": grad_norm}
             report_dict[f"loss_scale_{scale_selector}"] = loss.item()
             accelerator.log(report_dict, step=global_step)
             optimizer.step()

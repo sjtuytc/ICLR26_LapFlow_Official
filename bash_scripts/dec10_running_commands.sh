@@ -59,12 +59,12 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_
 # [train][Edify Image DiT - Two Levels][Celeb256 Latent][8GPUs]
 accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp Feb7LatentRecoverDownProposalEdify \
     --dataset celeba_256 --datadir ./data/celeba-lmdb \
-    --batch_size 32 --num_epoch 500 \
+    --batch_size 32 --num_epoch 2000 \
     --image_size 256 --f 8 --num_in_channels 4 --num_out_channels 4 \
     --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-L/2 --num_classes 1 --label_dropout 0.0 \
-    --save_content --save_content_every 1 --num_levels 2 --time_seg_small 0.9 --scale_selector 0
+    --save_content --save_content_every 1 --num_levels 2 --time_seg_small 0.9 --scale_selector 1
 
 # [test][Edify Image DiT - Two Levels][Celeb][8GPUs][Note n_sample is important]
 python dec28_test_edify_image_flow.py --exp Feb5LatentEdify \
@@ -94,6 +94,16 @@ accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_
     --lr 2e-4 --scale_factor 0.18215 --no_lr_decay \
     --model_type DiT-B/2 --num_classes 1 --label_dropout 0.0 \
     --save_content --save_content_every 1 --image_space --num_levels 2 --time_seg_small 0.9 --scale_selector 1
+
+# [train][Edify Image UNet - Two Levels][Celeb128x128][8GPUs]
+accelerate launch --multi_gpu --num_processes 8 --main_process_port 12414 dec25_train_edify_image_flow.py --exp Feb10fEdfiyUNet128 \
+    --dataset celeba_256 --datadir ./data/celeba-lmdb \
+    --batch_size 32 --num_epoch 500 \
+    --image_size 128 --f 1 --num_in_channels 3 --num_out_channels 3 \
+    --nf 256 --ch_mult 1 2 3 4 --attn_resolution 16 8 4 --num_res_blocks 2 \
+    --lr 2e-5 --scale_factor 0.18215 --no_lr_decay \
+    --num_classes 1 --label_dropout 0.0 --use_origin_adm \
+    --save_content --save_content_every 1 --image_space --num_levels 2 --time_seg_small 0.9 --scale_selector 0
 
 # [test][Edify Image DiT - Two Levels][Celeb][8GPUs][Note n_sample is important]
 python dec28_test_edify_image_flow.py --exp C8_first_only_feb_1 \
