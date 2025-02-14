@@ -5,9 +5,10 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from .DiT import modulate, TimestepEmbedder, LabelEmbedder, FinalLayer, get_2d_sincos_pos_embed
+from models.DiT import modulate, TimestepEmbedder, LabelEmbedder, FinalLayer, get_2d_sincos_pos_embed
 # from .modeling_dit import *
 from timm.models.vision_transformer import PatchEmbed, Mlp
+import argparse
 
 # automatically import fused operators
 dropout_add_layer_norm = fused_mlp_func = memory_efficient_attention = flash_attn_func = None
@@ -146,7 +147,7 @@ class MultiScaleDiT(nn.Module):
         num_classes=1000,
         learn_sigma=False,
         use_mask=True,
-        use_moe=True
+        use_moe=False
     ):
         super().__init__()
         self.input_size = input_size
@@ -361,18 +362,38 @@ def MultiScaleDiT_S_8(**kwargs):
 
 
 MultiScaleDiT_models = {
-    'MultiScaleDiT-XL/2': MultiScaleDiT_XL_2,  'MultiScaleDiT-XL/4': MultiScaleDiT_XL_4,  'MultiScaleDiT-XL/8': MultiScaleDiT_XL_8,
-    'MultiScaleDiT-L/2':  MultiScaleDiT_L_2,   'MultiScaleDiT-L/4':  MultiScaleDiT_L_4,   'MultiScaleDiT-L/8':  MultiScaleDiT_L_8,
-    'MultiScaleDiT-B/2':  MultiScaleDiT_B_2,   'MultiScaleDiT-B/4':  MultiScaleDiT_B_4,   'MultiScaleDiT-B/8':  MultiScaleDiT_B_8,
-    'MultiScaleDiT-S/2':  MultiScaleDiT_S_2,   'MultiScaleDiT-S/4':  MultiScaleDiT_S_4,   'MultiScaleDiT-S/8':  MultiScaleDiT_S_8,
+    'DiT-XL/2': MultiScaleDiT_XL_2,  'DiT-XL/4': MultiScaleDiT_XL_4,  'DiT-XL/8': MultiScaleDiT_XL_8,
+    'DiT-L/2':  MultiScaleDiT_L_2,   'DiT-L/4':  MultiScaleDiT_L_4,   'DiT-L/8':  MultiScaleDiT_L_8,
+    'DiT-B/2':  MultiScaleDiT_B_2,   'DiT-B/4':  MultiScaleDiT_B_4,   'DiT-B/8':  MultiScaleDiT_B_8,
+    'DiT-S/2':  MultiScaleDiT_S_2,   'DiT-S/4':  MultiScaleDiT_S_4,   'DiT-S/8':  MultiScaleDiT_S_8,
 }
 
+
+def create_network(config):
+    if config.use_origin_adm:
+        raise NotImplementedError("The original ADM model is not implemented in this code.")
+    
+    return MultiScaleDiT_models[config.model_type](
+        input_size=[config.image_size // config.f // 2, config.image_size // config.f],
+        in_channels=config.num_in_channels,
+        class_dropout_prob=config.label_dropout,
+        num_classes=config.num_classes,
+    )
 
 if __name__ == "__main__":
     # Test the model
     # MultiScaleDiT(depth=12, hidden_size=768, patch_size=4, num_heads=12, **kwargs)
-    kwargs = {'input_size': 32, 'num_classes': 100, 'patch_nums': [8, 16, 32]}
-    model = MultiScaleDiT_models['MultiScaleDiT-B/4'](**kwargs).cuda()
+    parser = argparse.ArgumentParser(description='MultiScaleDiT Model')
+    parser.add_argument('--input_size', type=int, default=32, help='Input size of the model')
+    parser.add_argument('--num_classes', type=int, default=100, help='Number of classes')
+    parser.add_argument('--model_type', type=str, default='DiT-B/2', help='Model type')
+    parser.add_argument('--use_origin_adm', action='store_true', help='Use original ADM model')
+    parser.add_argument('--image_size', type=int, default=256, help='Image size')
+    parser.add_argument('--f', type=int, default=8, help='Downsampling factor')
+    parser.add_argument('--num_in_channels', type=int, default=4, help='Downsampling factor')
+    parser.add_argument('--label_dropout', type=float, default=0.1, help='Downsampling factor')
+    args = parser.parse_args()
+    model = create_network(args).cuda()
     B = 12
     x1 = torch.randn(B, 4, 8, 8).cuda()
     x2 = torch.randn(B, 4, 16, 16).cuda()
@@ -381,7 +402,8 @@ if __name__ == "__main__":
     y = torch.tensor([0]).cuda()
 
     # # test forward
-    out1 = model([x1, x2, x3], t, y)
+    # out1 = model([x1, x2, x3], t, y)
+    out1 = model(t, [x2, x3], y)
     # print output shapes
     for ele in out1:
         print(ele.shape)
@@ -390,7 +412,7 @@ if __name__ == "__main__":
     # print(len(out2), len(out3))
 
     # test forward_with_cfg
-    out4 = model.forward_with_cfg([x1, x2, x3], t, y, 4)
-    for ele in out4:
-        print(ele.shape)
+    # out4 = model.forward_with_cfg([x1, x2, x3], t, y, 4)
+    # for ele in out4:
+        # print(ele.shape)
 

@@ -22,13 +22,12 @@ from copy import deepcopy
 from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
-from models.PyramidFlowDiT import multi_scale_create_network
 from models import create_network as single_scale_create_network
+from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
-from dec28_test_edify_image_flow import zelin_test_two_level
-from sampler.edify_image_sample import edify_image_sample_from_model, generate_xt_and_u
+from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u
 from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
@@ -106,13 +105,9 @@ def train(args):
         for param in smallest_model.parameters():
             param.requires_grad = False
         args.image_size = args.image_size * 2
-        # # test smallest model begin
-        # generator = DeterministicGenerator(4, 0)
-        # args.cfg_scale, args.compute_nfe = 0.0, False
-        # fake_image = lfm_run_sampling(smallest_model, None, num_samples=4, generator=generator, args=args, device=device)
-        # torchvision.utils.save_image(fake_image, "testttt.jpg", normalize=True, value_range=(-1, 1))
-        # # test end
-        training_model = single_scale_create_network(args).to(device, dtype=dtype)
+        image_res_largest = args.image_size // args.f
+        args.input_size = [image_res_largest // 2, image_res_largest]
+        training_model = multi_scale_create_network(args).to(device, dtype=dtype)
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
 
@@ -220,7 +215,7 @@ def train(args):
                             sample_models_allscale = [sample_model]
                         else:
                             sample_models_allscale = [sample_model, smallest_model]
-                        fake_sample_w_o_cfg = edify_image_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
+                        fake_sample_w_o_cfg = ours_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
@@ -458,7 +453,6 @@ if __name__ == "__main__":
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
 
     # sampling arguments
-    parser.add_argument("--test_after_train", action="store_true", default=False)
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
@@ -475,5 +469,3 @@ if __name__ == "__main__":
     train(args)
     if dist.is_initialized():
         dist.destroy_process_group()  # Destroy existing process group
-    if args.test_after_train:
-        init_processes(0, args.num_process_per_node, zelin_test_two_level, args)
