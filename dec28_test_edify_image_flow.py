@@ -135,7 +135,8 @@ def zelin_test_two_level(rank, gpu, args):
     model_scale_0 = single_scale_create_network(args).to(device, dtype=dtype)
     model_scale_0_exp_path = os.path.join(parent_dir, args.exp + f"_scale_0")
     if args.epoch_id < 0:
-        print("Loading content model...")
+        if rank == 0:
+            print("Loading content model...")
         model_scale_0_ckpt = torch.load(
            os.path.join(model_scale_0_exp_path, f"content.pth"),
             map_location=device,
@@ -173,7 +174,7 @@ def zelin_test_two_level(rank, gpu, args):
 
     def run_sampling(num_samples, generator, cls_index=None):
         x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
-        if args.num_classes in [None, 1]:  # TODO: validate this effect
+        if args.num_classes in [None]:  # TODO: validate this effect, zelin modified
             model_kwargs = {}
         else:
             if cls_index is None:

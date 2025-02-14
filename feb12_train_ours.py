@@ -322,8 +322,7 @@ def train(args):
                     # Reset monitoring variables:
                     log_steps = 0
         if not args.no_lr_decay:
-            for scheduler in scheduler:
-                scheduler.step()
+            scheduler.step()
 
 # %%
 if __name__ == "__main__":
