@@ -85,24 +85,24 @@ def train(args):
     )
     
     args.num_levels = num_stages
-    model = create_network(args)
+    models = create_network(args)
     for i in range(num_stages):
-        model.models[i].to(device, dtype=dtype)
+        models[i].to(device, dtype=dtype)
+    if not args.image_space:
+        vae = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
+        vae = vae.eval()
+        vae.train = False
+        for param in vae.parameters():
+            param.requires_grad = False
 
-    vae = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
-    vae = vae.eval()
-    vae.train = False
-    for param in vae.parameters():
-        param.requires_grad = False
-
-    optimizers = [optim.AdamW(model.models[i].parameters(), lr=args.lr, weight_decay=0.0) for i in range(num_stages)]
-
+    optimizers = [optim.AdamW(models[i].parameters(), lr=args.lr, weight_decay=0.0) for i in range(num_stages)]
     lr_schedulers = [torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5) for optimizer in optimizers]
 
-    prepared_items = accelerator.prepare(data_loader, model, *lr_schedulers, *optimizers)
-    data_loader, model = prepared_items[:2]
-    lr_schedulers = prepared_items[2:2+num_stages]
-    optimizers = prepared_items[2+num_stages:]
+    prepared_items = accelerator.prepare(data_loader, *models, *lr_schedulers, *optimizers)
+    data_loader = prepared_items[0]
+    models = prepared_items[1:1+num_stages]
+    lr_schedulers = prepared_items[1+num_stages:1+num_stages+num_stages]
+    optimizers = prepared_items[1+num_stages+num_stages:]
 
     exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
@@ -122,14 +122,25 @@ def train(args):
     accelerator.print("Exp path:", exp_path)
     accelerator.print("Args:", args)
 
-    if args.resume or os.path.exists(os.path.join(exp_path, "content.pth")):
-        checkpoint_file = os.path.join(exp_path, "content.pth")
-        checkpoint = torch.load(checkpoint_file, map_location=device, weights_only=False)
+    if args.resume or os.path.exists(os.path.join(exp_path, "content_0.pth")):
+        # Load both rotating checkpoints, load latest.
+        checkpoint_file_0 = os.path.join(exp_path, "content_0.pth")
+        checkpoint_0 = torch.load(checkpoint_file_0, map_location=device)
+        try:
+            checkpoint_file_1 = os.path.join(exp_path, "content_1.pth")
+            checkpoint_1 = torch.load(checkpoint_file_1, map_location=device)
+        except:
+            checkpoint_1 = None
+
+        if checkpoint_1 is None or checkpoint_0["epoch"] > checkpoint_1["epoch"]:
+            checkpoint = checkpoint_0
+        else:
+            checkpoint = checkpoint_1
         init_epoch = checkpoint["epoch"]
         epoch = init_epoch
-        model.load_state_dict(checkpoint["model_dict"])
         # load G
         for stage_number in range(num_stages):
+            models[stage_number].load_state_dict(checkpoint[f"model_dict_{stage_number}"])
             optimizers[stage_number].load_state_dict(checkpoint[f"optimizer_{stage_number}"])
             lr_schedulers[stage_number].load_state_dict(checkpoint[f"scheduler_{stage_number}"])
         global_step = checkpoint["global_step"]
@@ -137,17 +148,11 @@ def train(args):
 
         accelerator.print("=> resume checkpoint (epoch {})".format(checkpoint["epoch"]))
         del checkpoint
+        del checkpoint_0
+        del checkpoint_1
 
     elif args.model_ckpt and os.path.exists(os.path.join(exp_path, args.model_ckpt)):
-        checkpoint_file = os.path.join(exp_path, args.model_ckpt)
-        checkpoint = torch.load(checkpoint_file, map_location=device, weights_only=False)
-        epoch = int(args.model_ckpt.split("_")[-1][:-4])
-        init_epoch = epoch
-        model.load_state_dict(checkpoint)
-        global_step = 0
-
-        accelerator.print("=> loaded checkpoint (epoch {})".format(epoch))
-        del checkpoint
+        raise ValueError("Temporarily not supported")
     else:
         global_step, epoch, init_epoch = 0, 0, 0
 
@@ -185,7 +190,7 @@ def train(args):
                         torch.manual_seed(0)
                         sample_num = min([4, len(y)])
                         args.compute_nfe, args.cfg_scale = False, 0.0
-                        fake_sample_w_o_cfg = data_sampler.generate(model, batch_size=sample_num) # sample_from_model(model, rand, {"y": class_sample}, args)[-1]
+                        fake_sample_w_o_cfg = data_sampler.generate(models, batch_size=sample_num) # sample_from_model(model, rand, {"y": class_sample}, args)[-1]
                         if args.image_space:
                             fake_image = fake_sample_w_o_cfg
                         else:
@@ -203,18 +208,29 @@ def train(args):
                             "epoch": epoch + 1,
                             "global_step": global_step,
                             "args": args,
-                            "model_dict": model.state_dict(),
                         }
 
                         for stage_number in range(num_stages):
+                            content[f'model_dict_{stage_number}'] = models[stage_number].state_dict()
                             content[f'optimizer_{stage_number}'] = optimizers[stage_number].state_dict()
                             content[f'scheduler_{stage_number}'] = lr_schedulers[stage_number].state_dict()
 
-                        torch.save(content, os.path.join(exp_path, "content.pth"))
+                        torch.save(content, os.path.join(exp_path, f"content_{epoch%2}.pth"))
 
                 if epoch % args.save_ckpt_every == 0:
+                    content = {
+                            "epoch": epoch + 1,
+                            "global_step": global_step,
+                            "args": args,
+                        }
+
+                    for stage_number in range(num_stages):
+                        content[f'model_dict_{stage_number}'] = models[stage_number].state_dict()
+                        content[f'optimizer_{stage_number}'] = optimizers[stage_number].state_dict()
+                        content[f'scheduler_{stage_number}'] = lr_schedulers[stage_number].state_dict()
+
                     torch.save(
-                        model.state_dict(),
+                        content,
                         os.path.join(exp_path, "model_{}.pth".format(epoch)),
                     )
 
@@ -224,7 +240,7 @@ def train(args):
             optimizer.zero_grad()
             z_t, u_t, t = data_sampler.add_pyramid_noise(z_0, stage)
             # estimate velocity
-            v_t = model(t.squeeze(), z_t, y, scale_selector=stage)
+            v_t = models[stage](t.squeeze(), z_t, y)
             loss = F.mse_loss(v_t, u_t)
             accelerator.backward(loss)
             report_dict = {f"loss_{stage}": loss.item(), "epoch": epoch}

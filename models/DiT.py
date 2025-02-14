@@ -27,11 +27,17 @@ def create_network(config):
         image_resolutions.append(current_size)
         current_size //= 2
 
-    return FullySplitDiT(image_resolutions=image_resolutions,
-                         model_type=config.model_type,
-                         in_channels=config.num_in_channels,
-                         label_dropout=config.label_dropout,
-                         num_classes=config.num_classes,)
+    return [DiT_models[config.model_type](
+                            img_resolution=res,
+                            in_channels=config.num_in_channels,
+                            label_dropout=config.label_dropout,
+                            num_classes=config.num_classes,
+                            ) for res in image_resolutions]
+    # return FullySplitDiT(image_resolutions=image_resolutions,
+    #                      model_type=config.model_type,
+    #                      in_channels=config.num_in_channels,
+    #                      label_dropout=config.label_dropout,
+    #                      num_classes=config.num_classes,)
 
 
 def modulate(x, shift, scale):

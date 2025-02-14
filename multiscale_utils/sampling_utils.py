@@ -43,7 +43,7 @@ class DataSampler():
         return x_t, u_t, t
     
     @torch.no_grad()
-    def generate(self, flow_model, noise=None, batch_size=1, device='cuda', odeint_method='dopri5'):
+    def generate(self, flow_models, noise=None, batch_size=1, device='cuda', odeint_method='dopri5'):
         if noise is None:
             noise = self.prior(batch_size).to(device)
         
@@ -54,7 +54,7 @@ class DataSampler():
             t_e = self.end_times[stage]
 
             def denoiser(t, x_0):
-                return flow_model(t, x_0, scale_selector=stage)
+                return flow_models[stage](t, x_0)
 
             # Flow
             x = odeint(
@@ -67,7 +67,7 @@ class DataSampler():
                 adjoint_method=odeint_method,
                 adjoint_atol=1e-5,
                 adjoint_rtol=1e-5,
-                adjoint_params=flow_model.parameters(),
+                adjoint_params=flow_models[stage].parameters(),
             )[-1]
             if i + 1 < self.num_stages:
                 # Upsample
