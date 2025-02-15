@@ -374,7 +374,7 @@ def create_network(config):
         raise NotImplementedError("The original ADM model is not implemented in this code.")
     
     return MultiScaleDiT_models[config.model_type](
-        input_size=[config.image_size // config.f // 2, config.image_size // config.f],
+        input_size=[config.image_size // config.f, config.image_size // config.f // 2],
         in_channels=config.num_in_channels,
         class_dropout_prob=config.label_dropout,
         num_classes=config.num_classes,
