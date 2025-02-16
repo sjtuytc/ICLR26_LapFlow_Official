@@ -286,12 +286,6 @@ def train(args):
             else:
                 raise NotImplementedError()
         
-            grad_norm = 0.0
-            for p in training_model.parameters():
-                if p.grad is not None:
-                    grad_norm += p.grad.data.norm(2).item() ** 2
-            grad_norm = grad_norm ** 0.5
-
             t = t.view(-1, 1, 1, 1)
             u, x_t = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, num_levels=args.num_levels, use_lfm=args.use_lfm)
             # estimate velocity
@@ -302,14 +296,18 @@ def train(args):
                     loss += F.mse_loss(v[i], u[i])
                     report_dict[f"loss_scale_{i}"] = loss.item()
                 report_dict["epoch"] = epoch
-                report_dict["grad_norm"] = grad_norm
                 report_dict["loss"] = loss.item()
             else:
                 loss = F.mse_loss(v, u)
                 report_dict = {"loss": loss.item(), "epoch": epoch, "grad_norm": grad_norm}
             train_epoch_loss += loss.item()
             loss.backward()
-
+            grad_norm = 0.0
+            for p in training_model.parameters():
+                if p.grad is not None:
+                    grad_norm += p.grad.data.norm(2).item() ** 2
+            grad_norm = grad_norm ** 0.5
+            report_dict["grad_norm"] = grad_norm
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             if args.use_ema:

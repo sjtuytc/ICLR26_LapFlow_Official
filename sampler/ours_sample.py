@@ -92,8 +92,11 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
             # generating the largest scale
             # noised_image_scale_0 = up(denoised_scale_1[1]) + (1 - args.time_seg_small)*(noise_gaussian_scale_0 - up(noise_gaussian_scale_1))  # eq 13
             current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_scale_0_final = partial_odeint(model_stage_0, tuple([noise_laplacians[0]*(1 - args.time_seg_small), denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
-            return_images.append(denoised_scale_0_final[0][-1])
+            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0]*(1 - args.time_seg_small), denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
+            final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
+            # recover from laplacian
+            denoised_scale_0_final = final_scale_0 + up(final_scale_1)
+            return_images.append(denoised_scale_0_final)
     else:
         # prepare models
         model_stage_2, model_stage_2_parameters = get_denoiser_from_model(scale=2)
