@@ -109,7 +109,7 @@ class MultiScaleDiTBlock(nn.Module):
         )
 
         self.use_mask = use_mask
-
+        assert not self.use_mask, "this is wrong now because we flipped sclae 0 and 1"
         # multi scale version, casual mask
         self.patch_nums = patch_nums
         self.patch_num_sum = sum([ele**2 for ele in self.patch_nums])
@@ -146,7 +146,7 @@ class MultiScaleDiT(nn.Module):
         class_dropout_prob=0.1,
         num_classes=1000,
         learn_sigma=False,
-        use_mask=True,
+        use_mask=False,
         use_moe=False
     ):
         super().__init__()
@@ -278,16 +278,14 @@ class MultiScaleDiT(nn.Module):
             x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
             for block in self.blocks:
                 x = block(x, c)                      # (N, T_sum, D)
-            # parse into list, TODO: vectorize this
-            res_list = []
-            last_T = 0
-            for i, one_output in enumerate(output_list):
-                current_T = one_output.shape[1]
-                res_list.append(x[:, last_T:last_T + current_T, :])
-                last_T += current_T
-            for i, one_output in enumerate(output_list):
-                res_list[i] = self.final_layer(res_list[i], c)  # (N, T, patch_size ** 2 * out_channels)
-                res_list[i] = self.unpatchify(res_list[i])      # (N, out_channels, H, W)
+            # Compute split sizes based on output_list
+            split_sizes = [one_output.shape[1] for one_output in output_list]
+
+            # Efficiently slice x using torch.split
+            res_list = list(torch.split(x, split_sizes, dim=1))
+
+            # Apply final_layer and unpatchify in a single loop
+            res_list = [self.unpatchify(self.final_layer(res, c)) for res in res_list]
         return tuple(res_list)
 
     def forward_with_cfg(self, t, x_list, y, cfg_scale):

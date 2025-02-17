@@ -318,7 +318,7 @@ def train(args):
                 update_ema(ema, training_model_module, decay=args.ema_decay)
             global_step += 1
             log_steps += 1
-            if iteration % 100 == 0:
+            if iteration % 100 == 99:
                 if accelerator.is_main_process:
                     # Measure training speed:
                     end_time = time()

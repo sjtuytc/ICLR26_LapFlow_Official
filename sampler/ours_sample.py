@@ -24,10 +24,10 @@ def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, u
             x_t = (1 - t) * z_0_noise + mu_k_x_1_data  # eq 7
             u = - z_0_noise + d_mu_k_dt  # eq 8
         else:  # scale_selector = 0
-            noise_laplacian = generate_laplacian_pyramid(z_0_noise, 2)
+            noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
             x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + (1 - t) * noise_laplacian[0]  # eq 3.3
             x_t_1 = t * z_1_all_scales[1] + (1 - t) * noise_laplacian[1]
-            x_t = tuple([x_t_0, x_t_1])            
+            x_t = tuple([x_t_0, x_t_1])
             u_0 = 1 / (1 - time_seg_small) * z_1_all_scales[0] - noise_laplacian[0]  # eq 3.4
             u_1 = z_1_all_scales[1] - noise_laplacian[1]
             u = [u_0, u_1]
