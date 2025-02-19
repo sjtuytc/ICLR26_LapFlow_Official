@@ -15,13 +15,14 @@ import torch.distributed as dist
 import torchvision
 from ddp_utils import init_processes
 from models import create_network as single_scale_create_network
+from models.MultiScaleDiT import create_network as multi_scale_create_network
 from pytorch_fid.fid_score import calculate_fid_given_paths
 from sampler.karras_sample import karras_sample
 from sampler.random_util import get_generator
 from torch import nn
 from torch.multiprocessing import Process
 from tqdm import tqdm
-from sampler.edify_image_sample import *
+from sampler.ours_sample import ours_sample_from_model
 from PIL import Image
 import lmdb
 import torchvision.transforms as transforms
@@ -132,7 +133,9 @@ def ours_test(rank, gpu, args):
         param.requires_grad = False
     args.image_size = args.image_size * 2
     # load model scale 0
-    model_scale_0 = single_scale_create_network(args).to(device, dtype=dtype)
+    image_res_largest = args.image_size // args.f
+    args.input_size = [image_res_largest // 2, image_res_largest]
+    model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
     model_scale_0_exp_path = os.path.join(parent_dir, args.exp + f"_scale_0")
     if args.epoch_id < 0:
         print("Loading content model...")
@@ -173,7 +176,7 @@ def ours_test(rank, gpu, args):
 
     def run_sampling(num_samples, generator, cls_index=None):
         x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
-        if args.num_classes in [None, 1]:  # TODO: validate this effect
+        if args.num_classes in [None]:  # TODO: validate this effect
             model_kwargs = {}
         else:
             if cls_index is None:
@@ -197,7 +200,7 @@ def ours_test(rank, gpu, args):
 
         sample_models = [model_scale_0, model_scale_1]
         if not args.use_karras_samplers:
-            fake_sample = edify_image_sample_from_model(sample_models, 0, x, model_kwargs, args, use_lfm=False, largest_only=True)
+            fake_sample = ours_sample_from_model(sample_models, 0, x, model_kwargs, args, use_lfm=False, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 
@@ -387,7 +390,7 @@ if __name__ == "__main__":
             global_size = args.num_proc_node * args.num_process_per_node
             args.global_rank = global_rank
             print("Node rank %d, local proc %d, global proc %d" % (args.node_rank, rank, global_rank))
-            p = Process(target=init_processes, args=(global_rank, global_size, zelin_test_two_level, args))
+            p = Process(target=init_processes, args=(global_rank, global_size, ours_test, args))
             p.start()
             processes.append(p)
 
@@ -396,4 +399,4 @@ if __name__ == "__main__":
     else:
         print("starting in debug mode")
 
-        init_processes(0, size, zelin_test_two_level, args)
+        init_processes(0, size, ours_test, args)
