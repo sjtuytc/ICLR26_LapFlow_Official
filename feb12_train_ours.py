@@ -299,7 +299,7 @@ def train(args):
                 report_dict["loss"] = loss.item()
             else:
                 loss = F.mse_loss(v, u)
-                report_dict = {"loss": loss.item(), "epoch": epoch, "grad_norm": grad_norm}
+                report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item()
             loss.backward()
             grad_norm = 0.0
