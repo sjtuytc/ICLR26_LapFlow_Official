@@ -93,7 +93,7 @@ def train(args):
     else:
         assert args.num_levels == 2, "Only support two levels for now"
         smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
-        smallest_model = os.path.join(smallest_model_exp_path, f"content.pth")
+        smallest_model = os.path.join(smallest_model_exp_path, f"model_best.pth")
         smallest_scale_ckpt = torch.load(smallest_model, map_location=device)[f'model_dict']
         for key in list(smallest_scale_ckpt.keys()):
             if key.startswith("module."):
@@ -265,7 +265,7 @@ def train(args):
                 
                 if train_epoch_loss < best_epoch_loss:
                     best_epoch_loss = train_epoch_loss
-                    torch.save(content, os.path.join(exp_path, "best_model.pth"))
+                    torch.save(content, os.path.join(exp_path, "model_best.pth"))
                 
                 if epoch % args.save_ckpt_every == 0:
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
