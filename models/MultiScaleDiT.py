@@ -147,7 +147,7 @@ class MultiScaleDiT(nn.Module):
         num_classes=1000,
         learn_sigma=False,
         use_mask=False,
-        use_moe=False
+        use_mot=False
     ):
         super().__init__()
         self.input_size = input_size
@@ -157,7 +157,7 @@ class MultiScaleDiT(nn.Module):
         self.patch_size = patch_size
         self.num_heads = num_heads
         self.use_mask = use_mask
-        self.use_moe = use_moe
+        self.use_mot = use_mot
 
         # multi-scale settings
         self.L = sum([ele**2 for ele in self.input_size])
@@ -173,22 +173,14 @@ class MultiScaleDiT(nn.Module):
             for num_patch in num_patches
         ])
 
-        if self.use_moe:
-            assert len(self.input_size) == 3, "we support 3 scales now"
-            self.blocks_0 = nn.ModuleList([
-                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=False) for _ in range(depth)
-            ])
-            self.blocks_1 = nn.ModuleList([
-                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=False) for _ in range(depth)
-            ])
-            self.blocks_2 = nn.ModuleList([
-                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=False) for _ in range(depth)
-            ])
-        else:
-            self.blocks = nn.ModuleList([
+        # This is the global attention block
+        self.blocks = nn.ModuleList([
                 MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=use_mask) for _ in range(depth)
             ])
-        self.final_layer = FinalLayer(hidden_size, patch_size, self.out_channels)
+        if self.use_mot:
+            self.final_layers = nn.ModuleList([FinalLayer(hidden_size, patch_size, self.out_channels) for _ in self.input_size])
+        else:
+            self.final_layer = FinalLayer(hidden_size, patch_size, self.out_channels)
         self.initialize_weights()
         self.dtype = next(self.parameters()).dtype 
         self.sample_size = hidden_size
@@ -221,20 +213,22 @@ class MultiScaleDiT(nn.Module):
         nn.init.normal_(self.t_embedder.mlp[2].weight, std=0.02)
 
         # Zero-out adaLN modulation layers in DiT blocks:
-        if self.use_moe:
-            for block in self.blocks_0 + self.blocks_1 + self.blocks_2:
-                nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
-                nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
-        else:
-            for block in self.blocks:
-                nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
-                nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
+        for block in self.blocks:
+            nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
+            nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
 
         # Zero-out output layers:
-        nn.init.constant_(self.final_layer.adaLN_modulation[-1].weight, 0)
-        nn.init.constant_(self.final_layer.adaLN_modulation[-1].bias, 0)
-        nn.init.constant_(self.final_layer.linear.weight, 0)
-        nn.init.constant_(self.final_layer.linear.bias, 0)
+        if self.use_mot:
+            for final_layer in self.final_layers:
+                nn.init.constant_(final_layer.adaLN_modulation[-1].weight, 0)
+                nn.init.constant_(final_layer.adaLN_modulation[-1].bias, 0)
+                nn.init.constant_(final_layer.linear.weight, 0)
+                nn.init.constant_(final_layer.linear.bias, 0)
+        else:
+            nn.init.constant_(self.final_layer.adaLN_modulation[-1].weight, 0)
+            nn.init.constant_(self.final_layer.adaLN_modulation[-1].bias, 0)
+            nn.init.constant_(self.final_layer.linear.weight, 0)
+            nn.init.constant_(self.final_layer.linear.bias, 0)
 
     def unpatchify(self, x):
         """
@@ -266,14 +260,19 @@ class MultiScaleDiT(nn.Module):
         t = self.t_embedder(t)                   # (N, D)
         y = self.y_embedder(y, self.training)    # (N, D)
         c = t + y                                # (N, D)
-        if self.use_moe:
-            res_list = []
-            for idx, x in enumerate(output_list):
-                for block in getattr(self, f'blocks_{idx}'):
-                    x = block(x, c)
-                x = self.final_layer(x, c)
-                x = self.unpatchify(x)
-                res_list.append(x)
+        if self.use_mot:
+            global_x = torch.cat(output_list, dim=1)  # (N, T_sum, D)
+            for block in self.blocks:
+                global_x = block(global_x, c)         # (N, T_sum, D)
+            
+            # Compute split sizes based on output_list
+            split_sizes = [one_output.shape[1] for one_output in output_list]
+
+            # Efficiently slice x using torch.split
+            res_list = list(torch.split(global_x, split_sizes, dim=1))
+
+            # Apply final_layer and unpatchify in a single loop
+            res_list = [self.unpatchify(self.final_layers[idx](res, c)) for idx, res in enumerate(res_list)]
         else:
             x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
             for block in self.blocks:
@@ -376,6 +375,7 @@ def create_network(config):
         in_channels=config.num_in_channels,
         class_dropout_prob=config.label_dropout,
         num_classes=config.num_classes,
+        use_mot=config.use_mot
     )
 
 if __name__ == "__main__":

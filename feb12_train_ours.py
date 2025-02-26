@@ -318,7 +318,7 @@ def train(args):
                 update_ema(ema, training_model_module, decay=args.ema_decay)
             global_step += 1
             log_steps += 1
-            if iteration % 100 == 99:
+            if iteration % 100 == 5:
                 if accelerator.is_main_process:
                     # Measure training speed:
                     end_time = time()
@@ -446,6 +446,7 @@ if __name__ == "__main__":
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
 
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
+    parser.add_argument("--use_mot", action="store_true", default=False, help="use MOT or not")
     parser.add_argument("--ema_decay", type=float, default=0.9, help="decay rate for EMA")
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
