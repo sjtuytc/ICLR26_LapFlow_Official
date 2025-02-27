@@ -93,8 +93,10 @@ def train(args):
     else:
         assert args.num_levels == 2, "Only support two levels for now"
         smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
-        smallest_model = os.path.join(smallest_model_exp_path, f"model_best.pth")
-        smallest_scale_ckpt = torch.load(smallest_model, map_location=device)[f'model_dict']
+        smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
+        if not os.path.exists(smallest_model_path):
+            smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
+        smallest_scale_ckpt = torch.load(smallest_model_path, map_location=device)[f'model_dict']
         for key in list(smallest_scale_ckpt.keys()):
             if key.startswith("module."):
                 smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
