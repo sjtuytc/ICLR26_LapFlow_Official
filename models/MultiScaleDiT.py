@@ -140,6 +140,9 @@ class MultiScaleDiTBlock(nn.Module):
         self.T_sum = sum([(ele // patch_size)**2 for ele in self.patch_nums])
         d = torch.cat([torch.full((pn*pn // patch_size ** 2,), i) for i, pn in enumerate(self.patch_nums)]).view(1, self.T_sum, 1)
         dT = d.transpose(1, 2)
+        if not use_mot:  # for compatibility, remove in future
+            lvl_1L = dT[:, 0].contiguous()
+            self.register_buffer('lvl_1L', lvl_1L)
         casual_mask = torch.where(d <= dT, 0., -torch.inf).reshape(1, 1, self.T_sum, self.T_sum)
         self.register_buffer('casual_mask', casual_mask.contiguous())
 
@@ -167,7 +170,7 @@ class MultiScaleDiTBlock(nn.Module):
                 x[scale_id] = x[scale_id] + gate_mlps[scale_id].unsqueeze(1) * self.mlps[scale_id](modulated_x_before_mlp)
         else:
             shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=1)
-            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=attn_mask)
+            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=None)
             x = x + gate_mlp.unsqueeze(1) * self.mlp(modulate(self.norm2(x), shift_mlp, scale_mlp))
         return x
 

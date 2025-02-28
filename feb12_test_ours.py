@@ -326,6 +326,7 @@ if __name__ == "__main__":
 
     # Original ADM
     parser.add_argument("--layout", action="store_true")
+    parser.add_argument("--use_mot", action="store_true", default=False, help="use MOT or not")
     parser.add_argument("--use_origin_adm", action="store_true")
     parser.add_argument("--use_scale_shift_norm", type=bool, default=True)
     parser.add_argument("--resblock_updown", type=bool, default=False)
