@@ -22,6 +22,10 @@ from torch import nn
 from torch.multiprocessing import Process
 from torchdiffeq import odeint_adjoint as odeint
 from tqdm import tqdm
+import lmdb
+import torchvision.transforms as transforms
+import io
+from datasets_prep.lmdb_datasets import LMDBDataset
 
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
@@ -113,7 +117,25 @@ def sample_and_test(rank, gpu, args):
     if args.dataset == "cifar10":
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
-        real_img_dir = "pytorch_fid/celebahq_stat.npy"
+        if args.image_size == 256:
+            real_img_dir = "pytorch_fid/celebahq_stat.npy"
+        else:
+            assert args.image_size == 128, "Only support 128x128 CelebA"
+            data_dir = "data/celeba-lmdb"
+            real_img_dir = "data/celeba_128"
+            if not os.path.exists(real_img_dir):
+                os.makedirs(real_img_dir, exist_ok=True)
+                train_transform = transforms.Compose(
+                    [
+                        transforms.Resize(args.image_size),
+                    ]
+                )
+                dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)
+                for idx, one_d in enumerate(dataset):
+                    if idx >= len(dataset):
+                        break
+                    img = one_d[0]
+                    img.save(os.path.join(real_img_dir, f"{idx}.jpg"))
     elif args.dataset == "lsun_church":
         real_img_dir = "pytorch_fid/lsun_church_stat.npy"
     elif args.dataset == "ffhq_256":
@@ -166,7 +188,7 @@ def sample_and_test(rank, gpu, args):
 
     def run_sampling(num_samples, generator, cls_index=None):
         x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
-        if args.num_classes in [None, 1]:
+        if args.num_classes in [None]:    # Zelin modified
             model_kwargs = {}
         else:
             if cls_index is None:
@@ -271,11 +293,12 @@ def sample_and_test(rank, gpu, args):
 
         for i in pbar:
             with torch.no_grad():
-                fake_image = run_sampling(args.batch_size, generator)
-                fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
-                for j, x in enumerate(fake_image):
-                    index = j * args.world_size + rank + total
-                    torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
+                if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
+                    fake_image = run_sampling(args.batch_size, generator)
+                    fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
+                    for j, x in enumerate(fake_image):
+                        index = j * args.world_size + rank + total
+                        torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
                 if rank == 0:
                     print("generating batch ", i)
                 total += global_batch_size

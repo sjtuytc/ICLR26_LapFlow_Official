@@ -115,7 +115,10 @@ def train(args):
     accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
     accelerator.print("FM size: {:.3f}MB".format(get_weight(model)))
 
-    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
+    if args.use_origin_adm:
+        optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=0.0)
+    else:
+        optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
 
     if args.use_ema:
         ema = deepcopy(model).to(device)
@@ -408,8 +411,6 @@ if __name__ == "__main__":
     parser.add_argument("--num_epoch", type=int, default=1200)
 
     parser.add_argument("--lr", type=float, default=5e-4, help="learning rate g")
-    # parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
-    # parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
 
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")

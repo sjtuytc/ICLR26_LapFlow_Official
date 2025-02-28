@@ -14,19 +14,61 @@ import torch
 import torch.distributed as dist
 import torchvision
 from ddp_utils import init_processes
-from models.PyramidFlowDiT import multi_scale_create_network
 from models import create_network as single_scale_create_network
+from models.MultiScaleDiT import create_network as multi_scale_create_network
 from pytorch_fid.fid_score import calculate_fid_given_paths
 from sampler.karras_sample import karras_sample
 from sampler.random_util import get_generator
 from torch import nn
 from torch.multiprocessing import Process
 from tqdm import tqdm
-from sampler.upsampler_sample import NFECount, ADAPTIVE_SOLVER,FIXER_SOLVER, upsampler_sample_from_model
+from sampler.ours_sample import ours_sample_from_model
+from PIL import Image
+import lmdb
+import torchvision.transforms as transforms
+import io
+from datasets_prep.lmdb_datasets import LMDBDataset
 
 
-def zelin_test_two_level(rank, gpu, args):
+ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
+FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
+
+
+class NFECount(nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+        self.register_buffer("nfe", torch.tensor(0.0))
+
+    def __call__(self, t, x, *args, **kwargs):
+        self.nfe += 1.0
+        return self.model(t, x, *args, **kwargs)
+
+
+def sample_from_model_with_fixed_step_solver(model, x, model_kwargs, generator, args):
+    sample = karras_sample(
+        model,
+        x,
+        steps=args.num_steps,
+        model_kwargs=model_kwargs,
+        device=x.device,
+        clip_denoised=False,
+        sigma_min=1e-5,
+        sigma_max=1.0,
+        s_tmin=0.0,
+        s_tmax=1.0,
+        s_churn=0.0,
+        sampler=args.method,
+        rho=1.0,
+        ts=range(0, args.num_steps, 15),
+        generator=generator,
+    )
+    return sample
+
+
+def ours_test(rank, gpu, args):
     from diffusers.models import AutoencoderKL
+
 
     # torch.backends.cuda.matmul.allow_tf32 = True
     torch.set_grad_enabled(False)
@@ -41,7 +83,25 @@ def zelin_test_two_level(rank, gpu, args):
     if args.dataset == "cifar10":
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
-        real_img_dir = "pytorch_fid/celebahq_stat.npy"
+        if args.image_size == 256:
+            real_img_dir = "pytorch_fid/celebahq_stat.npy"
+        else:
+            assert args.image_size == 128, "Only support 128x128 CelebA"
+            data_dir = "data/celeba-lmdb"
+            real_img_dir = "data/celeba_128"
+            if not os.path.exists(real_img_dir):
+                os.makedirs(real_img_dir, exist_ok=True)
+                train_transform = transforms.Compose(
+                    [
+                        transforms.Resize(args.image_size),
+                    ]
+                )
+                dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)
+                for idx, one_d in enumerate(dataset):
+                    if idx >= len(dataset):
+                        break
+                    img = one_d[0]
+                    img.save(os.path.join(real_img_dir, f"{idx}.jpg"))
     elif args.dataset == "lsun_church":
         real_img_dir = "pytorch_fid/lsun_church_stat.npy"
     elif args.dataset == "ffhq_256":
@@ -54,52 +114,51 @@ def zelin_test_two_level(rank, gpu, args):
         real_img_dir = args.real_img_dir
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    # load smallest scale model
-    smallest_scale_exp_id, smallest_scale_epoch_id = "C6f_DiT_64_res_wo_down", 500
-    model_path = "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, smallest_scale_exp_id, smallest_scale_epoch_id)
-    print("Loading model from", model_path)
-    smallest_scale_ckpt = torch.load(model_path, map_location=device)
-    for key in list(smallest_scale_ckpt.keys()):
-        if key.startswith("module."):
-            smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
-    args.image_size = args.image_size // 2
-    smallest_model = single_scale_create_network(args).to(device)
-    smallest_model.load_state_dict(smallest_scale_ckpt, strict=True)
-    smallest_model.eval()
-    for param in smallest_model.parameters():
-        param.requires_grad = False
-
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
-
-    # load upsampler
-    args.image_size = args.image_size * 2
+    parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     dtype = torch.float32
-    upsample_model = single_scale_create_network(args).to(device, dtype=dtype)
-    # load content model
-    if args.epoch_id < 0:
+
+    # load smallest model (content model)
+    model_scale_1_exp_path = os.path.join(parent_dir, args.exp + f"_scale_1")
+    model_scale_1 = os.path.join(model_scale_1_exp_path, f"model_best.pth")  # zelin debugging
+    model_scale_1_ckpt = torch.load(model_scale_1, map_location=device)[f'model_dict']
+    for key in list(model_scale_1_ckpt.keys()):
+        if key.startswith("module."):
+            model_scale_1_ckpt[key[7:]] = model_scale_1_ckpt.pop(key)
+    args.image_size = args.image_size // 2
+    model_scale_1 = single_scale_create_network(args).to(device)
+    model_scale_1.load_state_dict(model_scale_1_ckpt, strict=True)
+    model_scale_1.eval()
+    for param in model_scale_1.parameters():
+        param.requires_grad = False
+    args.image_size = args.image_size * 2
+    # load model scale 0
+    image_res_largest = args.image_size // args.f
+    args.input_size = [image_res_largest // 2, image_res_largest]
+    model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
+    model_scale_0_exp_path = os.path.join(parent_dir, args.exp + f"_scale_0")
+    if args.epoch_id != "best" and int(args.epoch_id) < 0:
         print("Loading content model...")
-        ckpt = torch.load(
-            "./saved_info/latent_flow/{}/{}/content.pth".format(args.dataset, args.exp),
+        model_scale_0_ckpt = torch.load(
+           os.path.join(model_scale_0_exp_path, f"content.pth"),
             map_location=device,
-        )['upsample_model_dict']
+        )['model_dict']
     else:
-        model_path = "./saved_info/latent_flow/{}/{}/model_{}.pth".format(args.dataset, args.exp, args.epoch_id)
+        model_path = os.path.join(model_scale_0_exp_path, f"model_{args.epoch_id}.pth")
         print("Loading model from", model_path)
-        ckpt = torch.load(
+        model_scale_0_ckpt = torch.load(
             model_path,
             map_location=device,
-        )   # use this to load pretrained official released ckpt
-
-    if rank == 0:
-        print("Finish loading model")
+        )['model_dict']   # use this to load pretrained official released ckpt
+    print("Finish loading model")
     # loading weights from ddp in single gpu             
-    for key in list(ckpt.keys()):
+    for key in list(model_scale_0_ckpt.keys()):
         if key.startswith("module."):
-            ckpt[key[7:]] = ckpt.pop(key)
-    upsample_model.load_state_dict(ckpt, strict=True)
-    upsample_model.eval()
-
-    del ckpt
+            model_scale_0_ckpt[key[7:]] = model_scale_0_ckpt.pop(key)
+    model_scale_0.load_state_dict(model_scale_0_ckpt, strict=True)
+    model_scale_0.eval()
+    for param in model_scale_0.parameters():
+        param.requires_grad = False
 
     iters_needed = args.n_sample // args.batch_size
     save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
@@ -117,7 +176,7 @@ def zelin_test_two_level(rank, gpu, args):
 
     def run_sampling(num_samples, generator, cls_index=None):
         x = generator.randn(num_samples, args.num_in_channels, args.image_size // args.f, args.image_size // args.f).to(device)
-        if args.num_classes in [None, 1]:
+        if args.num_classes in [None]:  # TODO: validate this effect
             model_kwargs = {}
         else:
             if cls_index is None:
@@ -139,10 +198,11 @@ def zelin_test_two_level(rank, gpu, args):
             else:
                 model_kwargs = dict(y=y)
 
+        sample_models = [model_scale_0, model_scale_1]
         if not args.use_karras_samplers:
-            fake_sample = upsampler_sample_from_model([upsample_model, smallest_model], x, model_kwargs, args, largest_only=True)
+            fake_sample = ours_sample_from_model(sample_models, 0, x, model_kwargs, args, use_lfm=False, largest_only=True)
         else:
-            fake_sample = sample_from_model_with_fixed_step_solve(model, x, model_kwargs, generator, args)
+            raise NotImplementedError("Not implemented")
 
         if args.cfg_scale > 1.0:
             fake_sample, _ = fake_sample.chunk(2, dim=0)  # Remove null class samples
@@ -154,8 +214,7 @@ def zelin_test_two_level(rank, gpu, args):
         return fake_image
 
     if args.compute_fid:
-        if rank == 0:
-            print("Compute fid")
+        print("Compute fid")
         # Figure out how many samples we need to generate on each GPU and how many iterations we need to run:
         n = args.batch_size
         global_batch_size = n * args.world_size
@@ -227,7 +286,7 @@ if __name__ == "__main__":
     parser.add_argument("--compute_fid", action="store_true", default=False, help="whether or not compute FID")
     parser.add_argument("--compute_nfe", action="store_true", default=False, help="whether or not compute NFE")
     parser.add_argument("--measure_time", action="store_true", default=False, help="wheter or not measure time")
-    parser.add_argument("--epoch_id", type=int, default=1000)
+    parser.add_argument("--epoch_id", type=str)
     parser.add_argument("--n_sample", type=int, default=50000, help="number of sampled images")
 
     parser.add_argument(
@@ -267,6 +326,7 @@ if __name__ == "__main__":
 
     # Original ADM
     parser.add_argument("--layout", action="store_true")
+    parser.add_argument("--use_mot", action="store_true", default=False, help="use MOT or not")
     parser.add_argument("--use_origin_adm", action="store_true")
     parser.add_argument("--use_scale_shift_norm", type=bool, default=True)
     parser.add_argument("--resblock_updown", type=bool, default=False)
@@ -317,6 +377,7 @@ if __name__ == "__main__":
     parser.add_argument("--master_address", type=str, default="127.0.0.1", help="address for master")
     parser.add_argument("--master_port", type=str, default="6000", help="port for master")
     parser.add_argument("--num_levels", type=int, default=3, help="in channel image")
+    parser.add_argument("--time_seg_small", type=float, default=0.9, help="two level segments")
 
     args = parser.parse_args()
     args.world_size = args.num_proc_node * args.num_process_per_node
@@ -330,7 +391,7 @@ if __name__ == "__main__":
             global_size = args.num_proc_node * args.num_process_per_node
             args.global_rank = global_rank
             print("Node rank %d, local proc %d, global proc %d" % (args.node_rank, rank, global_rank))
-            p = Process(target=init_processes, args=(global_rank, global_size, zelin_test_two_level, args))
+            p = Process(target=init_processes, args=(global_rank, global_size, ours_test, args))
             p.start()
             processes.append(p)
 
@@ -339,4 +400,4 @@ if __name__ == "__main__":
     else:
         print("starting in debug mode")
 
-        init_processes(0, size, zelin_test_two_level, args)
+        init_processes(0, size, ours_test, args)
