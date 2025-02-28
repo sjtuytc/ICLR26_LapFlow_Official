@@ -160,10 +160,10 @@ class MultiScaleDiTBlock(nn.Module):
                 attn_mask = self.casual_mask[:, :, :T_sum, :T_sum]  # not very correct, check this
             else:
                 attn_mask = None
-            x = self.attn(x=modulated_x, attn_bias=attn_mask)
+            global_attn_x = self.attn(x=modulated_x, attn_bias=attn_mask)
             for scale_id, _ in enumerate(self.patch_nums):
-                cur_x = x[scale_id] + gate_msas[scale_id].unsqueeze(1) * x[scale_id]
-                modulated_x_before_mlp = modulate(self.norm2s[scale_id](cur_x), shift_mlps[scale_id], scale_mlps[scale_id])
+                x[scale_id] = x[scale_id] + gate_msas[scale_id].unsqueeze(1) * global_attn_x[scale_id]
+                modulated_x_before_mlp = modulate(self.norm2s[scale_id](x[scale_id]), shift_mlps[scale_id], scale_mlps[scale_id])
                 x[scale_id] = x[scale_id] + gate_mlps[scale_id].unsqueeze(1) * self.mlps[scale_id](modulated_x_before_mlp)
         else:
             shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=1)
