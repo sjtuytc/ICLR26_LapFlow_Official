@@ -61,8 +61,8 @@ def train(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup accelerator:
-    additional_kwargs = {}  # temporal workaround
-    # additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
+    # additional_kwargs = {}  # temporal workaround
+    additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
     if not args.close_wandb:
         accelerator = Accelerator(log_with="wandb", **additional_kwargs)
     else:

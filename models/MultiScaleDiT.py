@@ -324,9 +324,9 @@ class MultiScaleDiT(nn.Module):
             for block in self.blocks:
                 x = block(x, c)         # (N, T_sum, D)
             res_list = []
-            for idx, x in enumerate(x):
+            for idx, cur_x in enumerate(x):
                 cur_real_idx = real_idxs[idx]
-                res_list.append(self.unpatchify(self.final_layers[cur_real_idx](x, c)))
+                res_list.append(self.unpatchify(self.final_layers[cur_real_idx](cur_x, c)))
         else:  # this is not supported
             x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
             for block in self.blocks:
