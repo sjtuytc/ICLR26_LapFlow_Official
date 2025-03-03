@@ -34,41 +34,8 @@ ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
 
 
-class NFECount(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-        self.register_buffer("nfe", torch.tensor(0.0))
-
-    def __call__(self, t, x, *args, **kwargs):
-        self.nfe += 1.0
-        return self.model(t, x, *args, **kwargs)
-
-
-def sample_from_model_with_fixed_step_solver(model, x, model_kwargs, generator, args):
-    sample = karras_sample(
-        model,
-        x,
-        steps=args.num_steps,
-        model_kwargs=model_kwargs,
-        device=x.device,
-        clip_denoised=False,
-        sigma_min=1e-5,
-        sigma_max=1.0,
-        s_tmin=0.0,
-        s_tmax=1.0,
-        s_churn=0.0,
-        sampler=args.method,
-        rho=1.0,
-        ts=range(0, args.num_steps, 15),
-        generator=generator,
-    )
-    return sample
-
-
 def ours_test(rank, gpu, args):
     from diffusers.models import AutoencoderKL
-
 
     # torch.backends.cuda.matmul.allow_tf32 = True
     torch.set_grad_enabled(False)
@@ -115,49 +82,39 @@ def ours_test(rank, gpu, args):
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
     first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
+    first_stage_model = first_stage_model.eval()
+    first_stage_model.train = False
+    for param in first_stage_model.parameters():
+        param.requires_grad = False
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     dtype = torch.float32
 
-    # load smallest model (content model)
-    model_scale_1_exp_path = os.path.join(parent_dir, args.exp + f"_scale_1")
-    model_scale_1 = os.path.join(model_scale_1_exp_path, f"model_best.pth")  # zelin debugging
-    model_scale_1_ckpt = torch.load(model_scale_1, map_location=device)[f'model_dict']
-    for key in list(model_scale_1_ckpt.keys()):
-        if key.startswith("module."):
-            model_scale_1_ckpt[key[7:]] = model_scale_1_ckpt.pop(key)
-    args.image_size = args.image_size // 2
-    model_scale_1 = single_scale_create_network(args).to(device)
-    model_scale_1.load_state_dict(model_scale_1_ckpt, strict=True)
-    model_scale_1.eval()
-    for param in model_scale_1.parameters():
-        param.requires_grad = False
-    args.image_size = args.image_size * 2
     # load model scale 0
     image_res_largest = args.image_size // args.f
     args.input_size = [image_res_largest // 2, image_res_largest]
-    model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
-    model_scale_0_exp_path = os.path.join(parent_dir, args.exp + f"_scale_0")
+    testing_model = multi_scale_create_network(args).to(device, dtype=dtype)
+    model_exp_path = os.path.join(parent_dir, args.exp)
     if args.epoch_id != "best" and int(args.epoch_id) < 0:
         print("Loading content model...")
-        model_scale_0_ckpt = torch.load(
-           os.path.join(model_scale_0_exp_path, f"content.pth"),
+        model_ckpt = torch.load(
+           os.path.join(model_exp_path, f"content.pth"),
             map_location=device,
         )['model_dict']
     else:
-        model_path = os.path.join(model_scale_0_exp_path, f"model_{args.epoch_id}.pth")
+        model_path = os.path.join(model_exp_path, f"model_{args.epoch_id}.pth")
         print("Loading model from", model_path)
-        model_scale_0_ckpt = torch.load(
+        model_ckpt = torch.load(
             model_path,
             map_location=device,
         )['model_dict']   # use this to load pretrained official released ckpt
     print("Finish loading model")
     # loading weights from ddp in single gpu             
-    for key in list(model_scale_0_ckpt.keys()):
+    for key in list(model_ckpt.keys()):
         if key.startswith("module."):
-            model_scale_0_ckpt[key[7:]] = model_scale_0_ckpt.pop(key)
-    model_scale_0.load_state_dict(model_scale_0_ckpt, strict=True)
-    model_scale_0.eval()
-    for param in model_scale_0.parameters():
+            model_ckpt[key[7:]] = model_ckpt.pop(key)
+    testing_model.load_state_dict(model_ckpt, strict=True)
+    testing_model.eval()
+    for param in testing_model.parameters():
         param.requires_grad = False
 
     iters_needed = args.n_sample // args.batch_size
@@ -198,9 +155,8 @@ def ours_test(rank, gpu, args):
             else:
                 model_kwargs = dict(y=y)
 
-        sample_models = [model_scale_0, model_scale_1]
         if not args.use_karras_samplers:
-            fake_sample = ours_sample_from_model(sample_models, 0, x, model_kwargs, args, use_lfm=False, largest_only=True)
+            fake_sample = ours_sample_from_model(testing_model, x, model_kwargs, args, use_lfm=False, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 
@@ -399,5 +355,4 @@ if __name__ == "__main__":
             p.join()
     else:
         print("starting in debug mode")
-
         init_processes(0, size, ours_test, args)
