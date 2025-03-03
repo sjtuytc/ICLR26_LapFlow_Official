@@ -61,7 +61,7 @@ def train(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup accelerator:
-    # additional_kwargs = {}  # temporal workaround
+    # additional_kwargs = {}
     additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
     if not args.close_wandb:
         accelerator = Accelerator(log_with="wandb", **additional_kwargs)
@@ -87,21 +87,6 @@ def train(args):
     exp_path = os.path.join(parent_dir, exp)
     assert args.num_levels == 2, "Only support two levels for now"
 
-    # smallest_model_exp_path = os.path.join(parent_dir, args.exp)
-    # smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
-    # if not os.path.exists(smallest_model_path):
-    #     smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
-    # smallest_scale_ckpt = torch.load(smallest_model_path, map_location=device)[f'model_dict']
-    # for key in list(smallest_scale_ckpt.keys()):
-    #     if key.startswith("module."):
-    #         smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
-    # args.image_size = args.image_size // 2
-    # smallest_model = single_scale_create_network(args).to(device)
-    # smallest_model.load_state_dict(smallest_scale_ckpt, strict=True)
-    # smallest_model.eval()
-    # for param in smallest_model.parameters():
-    #     param.requires_grad = False
-    # args.image_size = args.image_size * 2
     image_res_largest = args.image_size // args.f
     args.input_size = [image_res_largest // 2, image_res_largest]
     training_model = multi_scale_create_network(args).to(device, dtype=dtype)
@@ -296,12 +281,8 @@ def train(args):
                 report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item()
             loss.backward()
-            grad_norm = 0.0
-            for p in training_model.parameters():
-                if p.grad is not None:
-                    grad_norm += p.grad.data.norm(2).item() ** 2
-            grad_norm = grad_norm ** 0.5
-            report_dict["grad_norm"] = grad_norm
+            grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=1.0)
+            report_dict["grad_norm"] = grad_norm_tensor.item()
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             if args.use_ema:
@@ -317,11 +298,8 @@ def train(args):
                     # Measure training speed:
                     end_time = time()
                     steps_per_sec = log_steps / (end_time - start_time)
-                    accelerator.print(
-                        "epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
-                            epoch, iteration, loss.item(), steps_per_sec
-                        )
-                    )
+                    accelerator.print("epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
+                            epoch, iteration, loss.item(), steps_per_sec))
                     # Reset monitoring variables:
                     log_steps = 0
         if not args.no_lr_decay:
