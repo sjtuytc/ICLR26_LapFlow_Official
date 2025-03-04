@@ -23,7 +23,6 @@ from copy import deepcopy
 from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
-from models import create_network as single_scale_create_network
 from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
@@ -245,8 +244,8 @@ def train(args):
                     best_epoch_loss = train_epoch_loss
                     torch.save(content, os.path.join(exp_path, "model_best.pth"))
                 
-                if epoch % args.save_ckpt_every == 0:
-                    torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
+                # if epoch % args.save_ckpt_every == 0:  # commented out to save memory
+                #     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
@@ -257,7 +256,7 @@ def train(args):
                     if t_schedule == "linear":
                         t = args.time_seg_small + t * (1 - args.time_seg_small)
                     elif t_schedule == "log":
-                        t =  args.time_seg_small * ((1 / args.time_seg_small) ** t)
+                        t = args.time_seg_small * ((1 / args.time_seg_small) ** t)
                     else:
                         assert NotImplementedError("Not supported schedulers")
                 else: # small res trained throughout the [0, 1]
