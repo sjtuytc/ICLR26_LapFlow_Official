@@ -271,8 +271,9 @@ def train(args):
             report_dict, loss = {}, 0
             if scale_selector < args.num_levels - 1:
                 for i in range(len(v)):
-                    loss += F.mse_loss(v[i], u[i])
-                    report_dict[f"loss_scale_{i}"] = loss.item()
+                    cur_loss = F.mse_loss(v[i], u[i])
+                    report_dict[f"loss_scale_{i}"] = cur_loss.item()
+                    loss += cur_loss
                 report_dict["epoch"] = epoch
                 report_dict["loss"] = loss.item()
             else:
