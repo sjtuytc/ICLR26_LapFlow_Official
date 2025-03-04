@@ -192,7 +192,7 @@ def train(args):
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
                         sample_model = ema if args.use_ema else training_model
-                        fake_sample_w_o_cfg = ours_sample_from_model(sample_model, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
+                        fake_sample_w_o_cfg = ours_sample_from_model(sample_model, rand, {"y": class_sample}, args, use_lfm=args.use_lfm, use_bilinear_up=args.bilinear_up)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
@@ -267,7 +267,8 @@ def train(args):
                 raise NotImplementedError()
         
             t = t.view(-1, 1, 1, 1)
-            u, x_t, loss_scales = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, num_levels=args.num_levels, use_lfm=args.use_lfm)
+            u, x_t, loss_scales = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, 
+                                                    num_levels=args.num_levels, use_lfm=args.use_lfm, use_bilinear_up=args.bilinear_up)
             # estimate velocity
             v = training_model(t.squeeze(), x_t, y)
             report_dict, loss = {}, 0
@@ -396,6 +397,7 @@ if __name__ == "__main__":
     # debugging
     parser.add_argument("--overfit_exp", action="store_true", default=False)
     parser.add_argument("--large_stage_only", action="store_true", default=False)
+    parser.add_argument("--bilinear_up", action="store_true", default=False)
 
     # training
     parser.add_argument("--run_id", type=str, default="")

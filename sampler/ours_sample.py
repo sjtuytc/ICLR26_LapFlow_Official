@@ -6,11 +6,11 @@ import torch.nn.functional as F
 from sampler.edify_image_sample import NFECount, down, up, generate_laplacian_pyramid, ADAPTIVE_SOLVER, FIXER_SOLVER, LAPLACIAN_SCALING_FACTOR
 
 
-def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm):
+def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm, use_bilinear_up=False):
     # take in the data and t
     # 0 is real noise, 1 is real data
     assert scale_selector in [0, 1, 2], "scale selector should be 0, 1, or 2"
-    z_1_all_scales = generate_laplacian_pyramid(z_1_data, num_levels)
+    z_1_all_scales = generate_laplacian_pyramid(z_1_data, num_levels, disable_residual=False, use_bilinear_up=use_bilinear_up)
     if num_levels == 2:
         z_0_noise = torch.randn_like(z_1_data)
         if scale_selector == 1:
@@ -25,7 +25,7 @@ def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, u
             u = [- z_0_noise + d_mu_k_dt]  # eq 8
             loss_scales = [1.0]
         else:  # scale_selector = 0
-            noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
+            noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels, disable_residual=False, use_bilinear_up=use_bilinear_up)
             x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + (1 - t) * noise_laplacian[0]  # eq 3.3
             x_t_1 = t * z_1_all_scales[1] + (1 - t) * noise_laplacian[1]
             x_t = tuple([x_t_0, x_t_1])
@@ -50,7 +50,7 @@ def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, u
     return u, x_t, loss_scales
 
 
-def ours_sample_from_model(multiscale_model, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):
+def ours_sample_from_model(multiscale_model, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False, use_bilinear_up=False):
     if args.method in ADAPTIVE_SOLVER:
         options = {"dtype": torch.float64}
     else:
@@ -73,19 +73,19 @@ def ours_sample_from_model(multiscale_model, noise_gaussian_scale_0, model_kwarg
     if args.num_levels == 2:
         model_stage_1, model_stage_1_parameters = get_denoiser_from_model(multiscale_model)
         model_stage_0, model_stage_0_parameters = get_denoiser_from_model(multiscale_model)
-        noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2)
+        noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2, disable_residual=False, use_bilinear_up=use_bilinear_up)
         # generating the lowest scale
         current_t = torch.tensor([0.0, args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
         denoised_scale_1 = partial_odeint(model_stage_1, tuple([noise_laplacians[1]]), current_t, adjoint_params=model_stage_1_parameters)  # eq 10
         assert len(denoised_scale_1[0]) == 3, "should have 3 outputs"
-        return_images.append(up(denoised_scale_1[0][-1]))
+        return_images.append(up(denoised_scale_1[0][-1], use_bilinear_up))
         # generating the largest scale
         # noised_image_scale_0 = up(denoised_scale_1[1]) + (1 - args.time_seg_small)*(noise_gaussian_scale_0 - up(noise_gaussian_scale_1))  # eq 13
         current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
         denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0]*(1 - args.time_seg_small), denoised_scale_1[0][1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
         final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
         # recover from laplacian
-        denoised_scale_0_final = final_scale_0 + up(final_scale_1)
+        denoised_scale_0_final = final_scale_0 + up(final_scale_1, use_bilinear_up)
         return_images.append(denoised_scale_0_final)
     else:
         # prepare models
