@@ -251,6 +251,8 @@ def train(args):
             t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
             scale_selector = random.randint(0, args.num_levels - 1)
+            if args.large_stage_only:
+                scale_selector = 0
             if args.num_levels == 2:                    
                 if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
                     if t_schedule == "linear":
@@ -393,6 +395,7 @@ if __name__ == "__main__":
 
     # debugging
     parser.add_argument("--overfit_exp", action="store_true", default=False)
+    parser.add_argument("--large_stage_only", action="store_true", default=False)
 
     # training
     parser.add_argument("--run_id", type=str, default="")
