@@ -23,6 +23,7 @@ def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, u
                 d_mu_k_dt = z_1_all_scales[1]
             x_t = tuple([(1 - t) * z_0_noise + mu_k_x_1_data])  # eq 7
             u = [- z_0_noise + d_mu_k_dt]  # eq 8
+            loss_scales = [1.0]
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
             x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + (1 - t) * noise_laplacian[0]  # eq 3.3
@@ -31,6 +32,7 @@ def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, u
             u_0 = 1 / (1 - time_seg_small) * z_1_all_scales[0] - noise_laplacian[0]  # eq 3.4
             u_1 = z_1_all_scales[1] - noise_laplacian[1]
             u = [u_0, u_1]
+            loss_scales = [0.5 * (1 - time_seg_small), 0.5] # implement loss balance factors here
     else:
         if scale_selector == 2:
             z_0_noise = down(torch.randn_like(z_1_data), 4)
@@ -45,7 +47,7 @@ def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, u
             mu_k_x_1_data = (t - TIME_SEG_SMALL) / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + t * up(z_1_all_scales[2])
             mu_k_x_1_data =  (t - TIME_SEG_LARGE) / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + up(mu_k_x_1_data)  # eq 3.3
             d_mu_k_dt = 1 / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + 1 / (1 - TIME_SEG_SMALL) * up(z_1_all_scales[1]) + up(up(z_1_all_scales[2]))
-    return u, x_t
+    return u, x_t, loss_scales
 
 
 def ours_sample_from_model(multiscale_model, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):

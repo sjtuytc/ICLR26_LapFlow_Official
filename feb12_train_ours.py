@@ -267,19 +267,19 @@ def train(args):
                 raise NotImplementedError()
         
             t = t.view(-1, 1, 1, 1)
-            u, x_t = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, num_levels=args.num_levels, use_lfm=args.use_lfm)
+            u, x_t, loss_scales = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, num_levels=args.num_levels, use_lfm=args.use_lfm)
             # estimate velocity
             v = training_model(t.squeeze(), x_t, y)
             report_dict, loss = {}, 0
             if scale_selector < args.num_levels - 1:
                 for i in range(len(v)):
-                    cur_loss = F.mse_loss(v[i], u[i])
+                    cur_loss = F.mse_loss(v[i], u[i]) * loss_scales[i]
                     report_dict[f"loss_scale_{i}"] = cur_loss.item()
                     loss += cur_loss
                 report_dict["epoch"] = epoch
                 report_dict["loss"] = loss.item()
             else:
-                loss = F.mse_loss(v[0], u[0])
+                loss = F.mse_loss(v[0], u[0]) * loss_scales[0]
                 report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item()
             loss.backward()
