@@ -23,6 +23,7 @@ from copy import deepcopy
 from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
+from models import create_network as single_scale_create_network
 from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
@@ -60,8 +61,8 @@ def train(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup accelerator:
-    # additional_kwargs = {}
-    additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
+    additional_kwargs = {}
+    # additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
     if not args.close_wandb:
         accelerator = Accelerator(log_with="wandb", **additional_kwargs)
     else:
@@ -81,13 +82,35 @@ def train(args):
         pin_memory=True,
         drop_last=True,
     )
-    exp = args.exp
+    exp = args.exp + f"_scale_{args.scale_selector}"
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
 
-    image_res_largest = args.image_size // args.f
-    args.input_size = [image_res_largest // (2 ** i) for i in range(args.num_levels)]
-    training_model = multi_scale_create_network(args).to(device, dtype=dtype)
+    scale_selector = args.scale_selector
+    if scale_selector == args.num_levels - 1:  # training smallest scale
+        if not args.use_lfm:
+            args.image_size = args.image_size // 2
+        training_model = single_scale_create_network(args).to(device, dtype=dtype)
+    else:
+        assert args.num_levels == 2, "Only support two levels for now"
+        smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
+        smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
+        if not os.path.exists(smallest_model_path):
+            smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
+        smallest_scale_ckpt = torch.load(smallest_model_path, map_location=device)[f'model_dict']
+        for key in list(smallest_scale_ckpt.keys()):
+            if key.startswith("module."):
+                smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
+        args.image_size = args.image_size // 2
+        smallest_model = single_scale_create_network(args).to(device)
+        smallest_model.load_state_dict(smallest_scale_ckpt, strict=True)
+        smallest_model.eval()
+        for param in smallest_model.parameters():
+            param.requires_grad = False
+        args.image_size = args.image_size * 2
+        image_res_largest = args.image_size // args.f
+        args.input_size = [image_res_largest // 2, image_res_largest]
+        training_model = multi_scale_create_network(args).to(device, dtype=dtype)
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
 
@@ -191,7 +214,11 @@ def train(args):
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
                         sample_model = ema if args.use_ema else training_model
-                        fake_sample_w_o_cfg = ours_sample_from_model(sample_model, rand, {"y": class_sample}, args, use_lfm=args.use_lfm, use_bilinear_up=args.bilinear_up)
+                        if scale_selector == 1:  # assume two levels here
+                            sample_models_allscale = [sample_model]
+                        else:
+                            sample_models_allscale = [sample_model, smallest_model]
+                        fake_sample_w_o_cfg = ours_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
@@ -249,7 +276,7 @@ def train(args):
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
-            scale_selector = random.randint(0, args.num_levels - 1)
+            # scale_selector = random.randint(0, args.num_levels - 1)
             if args.large_stage_only:
                 scale_selector = 0
             if args.num_levels == 2:                    
@@ -342,6 +369,7 @@ if __name__ == "__main__":
     parser.add_argument("--time_seg_small", type=float, default=0.9, help="two level segments, deprecating")
     parser.add_argument("--time_segments", type=float, nargs='+', default=[0.33, 0.67], help="List of time segments for different levels")
     parser.add_argument("--num_levels", type=int, default=3, help="num levels (scales)")
+    parser.add_argument("--scale_selector", type=int, default=0, help="select one scale here")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="out channel image")
     parser.add_argument("--nf", type=int, default=256, help="channel of model")
