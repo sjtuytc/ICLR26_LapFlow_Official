@@ -28,7 +28,7 @@ from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
-from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u
+from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u, down
 from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
@@ -109,7 +109,7 @@ def train(args):
             param.requires_grad = False
         args.image_size = args.image_size * 2
         image_res_largest = args.image_size // args.f
-        args.input_size = [image_res_largest // 2, image_res_largest]
+        args.input_size = [image_res_largest, image_res_largest // 2]
         training_model = multi_scale_create_network(args).to(device, dtype=dtype)
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
@@ -197,14 +197,16 @@ def train(args):
             elif is_latent_data:
                 z_1_data = x_1_data * args.scale_factor
             else:
-                z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
+                # build hierarchies here
+                z_1_data = [first_stage_model.encode(one_d).latent_dist.sample().mul_(args.scale_factor) for one_d in [x_1_data, down(x_1_data, 2)]]
+                # z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
             
             if accelerator.is_main_process and iteration == 0:
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
                         sample_num = 4
-                        rand = torch.randn_like(z_1_data)[:sample_num]
+                        rand = torch.randn_like(z_1_data[0])[:sample_num]
                         if y is not None:
                             if sample_num > args.num_classes: # used in Celeb
                                 class_sample = torch.randint(0, args.num_classes, size=(sample_num,), device=device)
@@ -239,13 +241,18 @@ def train(args):
                         if args.image_space:
                             fake_image = fake_sample
                         else:
-                            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+                            if type(fake_sample) == list:
+                                fake_image = [first_stage_model.decode(one_sample / args.scale_factor).sample for one_sample in fake_sample]
+                            else:
+                                fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
                     if not args.close_wandb:
                         wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
-                        wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
-                    image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
-                    torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
-                    accelerator.print(f"Saved image at path {image_save_path}.")
+                        wandb_tracker.log({"samples": wandb.Image(fake_image[0])}, step=global_step)
+                        if scale_selector == 0:
+                            wandb_tracker.log({"samples_small": wandb.Image(fake_image[1])}, step=global_step)
+                    # image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
+                    # torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
+                    # accelerator.print(f"Saved image at path {image_save_path}.")
                 if isinstance(training_model, torch.nn.DataParallel) or isinstance(training_model, torch.nn.parallel.DistributedDataParallel):
                     training_model_module = training_model.module
                 else:
@@ -275,7 +282,7 @@ def train(args):
                 train_epoch_loss = 0.0
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
-            t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
+            t = torch.rand((z_1_data[0].size(0),), dtype=dtype, device=device)  # in [0, 1]
             # scale_selector = random.randint(0, args.num_levels - 1)
             if args.large_stage_only:
                 scale_selector = 0
