@@ -27,7 +27,6 @@ from models import create_network as single_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
-from dec28_test_edify_image_flow import zelin_test_two_level
 from sampler.edify_image_sample import edify_image_sample_from_model, generate_xt_and_u
 from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
@@ -270,10 +269,10 @@ def train(args):
                 
                 if train_epoch_loss < best_epoch_loss:
                     best_epoch_loss = train_epoch_loss
-                    torch.save(content, os.path.join(exp_path, "best_model.pth"))
+                    torch.save(content, os.path.join(exp_path, "model_best.pth"))
                 
-                if epoch % args.save_ckpt_every == 0:
-                    torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
+                # if epoch % args.save_ckpt_every == 0:
+                #     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
@@ -283,7 +282,7 @@ def train(args):
                     if t_schedule == "linear":
                         t = args.time_seg_small + t * (1 - args.time_seg_small)
                     elif t_schedule == "log":
-                        t =  args.time_seg_small * ((1 / args.time_seg_small) ** t)
+                        t = args.time_seg_small * ((1 / args.time_seg_small) ** t)
                     else:
                         assert NotImplementedError("Not supported schedulers")
                 else: # small res trained throughout the [0, 1]
@@ -457,7 +456,6 @@ if __name__ == "__main__":
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
 
     # sampling arguments
-    parser.add_argument("--test_after_train", action="store_true", default=False)
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
@@ -474,5 +472,3 @@ if __name__ == "__main__":
     train(args)
     if dist.is_initialized():
         dist.destroy_process_group()  # Destroy existing process group
-    if args.test_after_train:
-        init_processes(0, args.num_process_per_node, zelin_test_two_level, args)
