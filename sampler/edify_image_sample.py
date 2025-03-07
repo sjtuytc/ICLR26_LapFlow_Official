@@ -156,12 +156,22 @@ def generate_laplacian_pyramid(max_res_data, num_levels, disable_residual=False,
             x1 = down(max_res_data, 2) # smallest scale # 1a
             x0 = max_res_data - up(down(max_res_data, 2), use_bilinear_up) # 1b
             laplacian_data = [x0, x1]
-        else:
-            # only support 3 scales for now
-            x2 = down(down(max_res_data, 2), 2) # smallest scale # 1a
-            x1 = down(max_res_data, 2) - up(x2) # 1b
-            x0 = max_res_data - up(down(max_res_data, 2), use_bilinear_up) # 1c
-            laplacian_data = [x0, x1, x2]
+        else:  # todo: use this only for all num_levels
+            laplacian_data = []
+            current_scale = max_res_data
+            # Downsample to generate coarse levels
+            for i in range(num_levels - 1):
+                downscaled = down(current_scale, 2)
+                residual = current_scale - up(downscaled, use_bilinear_up)
+                laplacian_data.append(residual)
+                current_scale = downscaled
+            # Add the coarsest scale
+            laplacian_data.append(current_scale)
+            # hard_coded_laplacian = [max_res_data - up(down(max_res_data, 2), use_bilinear_up), down(max_res_data, 2) - up(down(down(max_res_data, 2), 2), use_bilinear_up), down(down(max_res_data, 2), 2)]
+            # diff_0 = laplacian_data[0] - hard_coded_laplacian[0]
+            # diff_1 = laplacian_data[1] - hard_coded_laplacian[1]
+            # diff_2 = laplacian_data[2] - hard_coded_laplacian[2]
+            # print(f"diff_0: {diff_0}, diff_1: {diff_1}, diff_2: {diff_2}")
     return laplacian_data # List of tensors, ordered min_res to max_res
 
 

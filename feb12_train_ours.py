@@ -84,10 +84,9 @@ def train(args):
     exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
-    assert args.num_levels == 2, "Only support two levels for now"
 
     image_res_largest = args.image_size // args.f
-    args.input_size = [image_res_largest // 2, image_res_largest]
+    args.input_size = [image_res_largest // (2 ** i) for i in range(args.num_levels)]
     training_model = multi_scale_create_network(args).to(device, dtype=dtype)
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
@@ -264,10 +263,11 @@ def train(args):
                 else: # small res trained throughout the [0, 1]
                     t = t
             else:
-                raise NotImplementedError()
-        
+                assert t_schedule == "linear", "Only linear schedule is supported for now"
+                time_segments = [0.0] + args.time_segments + [1.0]
+                t = time_segments[scale_selector] + t * (time_segments[scale_selector + 1] - time_segments[scale_selector])
             t = t.view(-1, 1, 1, 1)
-            u, x_t, loss_scales = generate_xt_and_u(args.time_seg_small, z_1_data, t, scale_selector, 
+            u, x_t, loss_scales = generate_xt_and_u(args.time_segments, args.time_seg_small, z_1_data, t, scale_selector, 
                                                     num_levels=args.num_levels, use_lfm=args.use_lfm, use_bilinear_up=args.bilinear_up)
             # estimate velocity
             v = training_model(t.squeeze(), x_t, y)
@@ -339,7 +339,8 @@ if __name__ == "__main__":
         help="downsample rate of input image by the autoencoder",
     )
     parser.add_argument("--scale_factor", type=float, default=0.18215, help="magical number for scaling latents")
-    parser.add_argument("--time_seg_small", type=float, default=0.9, help="two level segments")
+    parser.add_argument("--time_seg_small", type=float, default=0.9, help="two level segments, deprecating")
+    parser.add_argument("--time_segments", type=float, nargs='+', default=[0.33, 0.67], help="List of time segments for different levels")
     parser.add_argument("--num_levels", type=int, default=3, help="num levels (scales)")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="out channel image")

@@ -26,13 +26,13 @@ from torch.nn.functional import scaled_dot_product_attention as slow_attn    # q
 
 class SelfAttention(nn.Module):
     def __init__(
-        self, patch_nums, embed_dim=768, num_heads=12, use_mot=False, list_length_to_real_idxs=None,
+        self, patch_nums, embed_dim=768, num_heads=12, use_mot=False,
         attn_drop=0., proj_drop=0., attn_l2_norm=False, flash_if_available=False,
     ):
         super().__init__()
+        self.patch_nums, self.num_levels = patch_nums, len(patch_nums)
         assert embed_dim % num_heads == 0
         self.use_mot = use_mot
-        self.list_length_to_real_idxs = list_length_to_real_idxs
         self.num_heads, self.head_dim = num_heads, embed_dim // num_heads  # =64
         self.attn_l2_norm = attn_l2_norm  # todo: check this option
         if self.attn_l2_norm:
@@ -66,10 +66,10 @@ class SelfAttention(nn.Module):
     
     # NOTE: attn_bias is None during inference because kv cache is enabled
     def forward(self, x, attn_bias):
-        l2ridx = self.list_length_to_real_idxs[len(x)]
         if self.use_mot:
-            qkv = [F.linear(input=x[scale_id], weight=self.mat_qkvs[l2ridx[scale_id]].weight, 
-                             bias=torch.cat((self.q_biases[l2ridx[scale_id]], getattr(self, f'zero_k_bias_{l2ridx[scale_id]}'), self.v_biases[l2ridx[scale_id]]))) 
+            qkv = [F.linear(input=x[scale_id], weight=self.mat_qkvs[scale_id + self.num_levels - len(x)].weight, 
+                             bias=torch.cat((self.q_biases[scale_id + self.num_levels - len(x)], 
+                                             getattr(self, f'zero_k_bias_{scale_id + self.num_levels - len(x)}'), self.v_biases[scale_id + self.num_levels - len(x)]))) 
                    for scale_id in range(len(x))]
             B, L, C = torch.cat(x, dim=1).shape
             qkv = torch.cat(qkv, dim=1).view(B, L, 3, self.num_heads, self.head_dim)
@@ -101,7 +101,7 @@ class SelfAttention(nn.Module):
             oup = slow_attn(query=q, key=k, value=v, scale=self.scale, attn_mask=attn_bias, dropout_p=dropout_p).transpose(1, 2).reshape(B, L, C)
         if self.use_mot:
             oup = oup.split([ele.shape[1] for ele in x], dim=1)
-            return [self.proj_drop(self.projs[l2ridx[idx]](oup[idx])) for idx in range(len(x))]
+            return [self.proj_drop(self.projs[idx + self.num_levels - len(x)](oup[idx])) for idx in range(len(x))]
         else:
             return self.proj_drop(self.proj(oup))
         # attn = (q @ k.transpose(-2, -1)).add_(attn_bias + self.local_rpb())  # BHLc @ BHcL => BHLL
@@ -113,12 +113,10 @@ class SelfAttention(nn.Module):
 
 
 class MultiScaleDiTBlock(nn.Module):
-    def __init__(self, patch_nums, hidden_size, num_heads, patch_size, mlp_ratio=4.0, use_mask=True, use_mot=False, list_length_to_real_idxs=None, **block_kwargs):
+    def __init__(self, patch_nums, hidden_size, num_heads, patch_size, mlp_ratio=4.0, use_mask=True, use_mot=False, **block_kwargs):
         super().__init__()
         self.use_mot = use_mot
-        self.list_length_to_real_idxs = list_length_to_real_idxs
-        self.attn = SelfAttention(patch_nums=patch_nums, embed_dim=hidden_size, num_heads=num_heads, use_mot=use_mot, 
-                                  list_length_to_real_idxs=list_length_to_real_idxs, **block_kwargs)
+        self.attn = SelfAttention(patch_nums=patch_nums, embed_dim=hidden_size, num_heads=num_heads, use_mot=use_mot, **block_kwargs)
         mlp_hidden_dim = int(hidden_size * mlp_ratio)
         approx_gelu = lambda: nn.GELU(approximate="tanh")
         if self.use_mot:
@@ -138,6 +136,7 @@ class MultiScaleDiTBlock(nn.Module):
                 nn.Linear(hidden_size, 6 * hidden_size, bias=True)
             )
         self.patch_nums = patch_nums
+        self.num_levels = len(patch_nums)
         self.patch_num_sum = sum([ele**2 for ele in self.patch_nums])
         self.use_mask = use_mask
         # multi scale version, casual mask
@@ -151,12 +150,11 @@ class MultiScaleDiTBlock(nn.Module):
         self.register_buffer('casual_mask', casual_mask.contiguous())
 
     def forward(self, x, c):
-        real_idxs = self.list_length_to_real_idxs[len(x)]
         if self.use_mot:
             modulated_x = []
             gate_msas, shift_mlps, scale_mlps, gate_mlps = [], [], [], []
             for idx, cur_x in enumerate(x):
-                cur_real_idx = real_idxs[idx]
+                cur_real_idx = idx + self.num_levels - len(x)
                 shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulations[cur_real_idx](c).chunk(6, dim=1)
                 gate_msas.append(gate_msa)
                 shift_mlps.append(shift_mlp)
@@ -166,12 +164,12 @@ class MultiScaleDiTBlock(nn.Module):
                 modulated_x.append(cur_x)
             if self.use_mask:
                 T_sum = torch.cat(modulated_x, dim=1).shape[1]
-                attn_mask = self.casual_mask[:, :, :T_sum, :T_sum]  # not very correct, check this
+                attn_mask = self.casual_mask[:, :, -T_sum:, -T_sum:]  # not very correct, check this
             else:
                 attn_mask = None
             global_attn_x = self.attn(x=modulated_x, attn_bias=attn_mask)
             for idx, _ in enumerate(global_attn_x):
-                cur_real_idx = real_idxs[idx]
+                cur_real_idx = idx + self.num_levels - len(x)
                 x[idx] = x[idx] + gate_msas[idx].unsqueeze(1) * global_attn_x[idx]
                 modulated_x_before_mlp = modulate(self.norm2s[cur_real_idx](x[idx]), shift_mlps[idx], scale_mlps[idx])
                 x[idx] = x[idx] + gate_mlps[idx].unsqueeze(1) * self.mlps[cur_real_idx](modulated_x_before_mlp)
@@ -200,6 +198,7 @@ class MultiScaleDiT(nn.Module):
     ):
         super().__init__()
         self.input_size = input_size
+        self.num_levels = len(input_size)
         self.learn_sigma = learn_sigma
         self.in_channels = in_channels
         self.out_channels = in_channels * 2 if learn_sigma else in_channels
@@ -207,7 +206,6 @@ class MultiScaleDiT(nn.Module):
         self.num_heads = num_heads
         self.use_mask = use_mask
         self.use_mot = use_mot
-        self.list_length_to_real_idxs = {1: [1], 2:[0, 1]}  # map the list length to the real indices used in our paper
 
         # multi-scale settings
         self.L = sum([ele**2 for ele in self.input_size])
@@ -225,8 +223,8 @@ class MultiScaleDiT(nn.Module):
 
         # This is the global attention block
         self.blocks = nn.ModuleList([
-                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=use_mask, use_mot=use_mot,
-                                   list_length_to_real_idxs=self.list_length_to_real_idxs) for _ in range(depth)
+                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, 
+                                   mlp_ratio=mlp_ratio, use_mask=use_mask, use_mot=use_mot) for _ in range(depth)
             ])
         if self.use_mot:
             self.final_layers = nn.ModuleList([FinalLayer(hidden_size, patch_size, self.out_channels) for _ in self.input_size])
@@ -311,10 +309,9 @@ class MultiScaleDiT(nn.Module):
         y: (N,) tensor of class labels
         """
         assert type(x_list) == list or type(x_list) == tuple, "the input of MultiScaleDiT should be a list of tensors"
-        real_idxs = self.list_length_to_real_idxs[len(x_list)]
         output_list = []
         for i, x in enumerate(x_list):
-            cur_real_idx = real_idxs[i]
+            cur_real_idx = i + self.num_levels - len(x_list)
             output_list.append(self.x_embedder[cur_real_idx](x) + self.pos_embed[cur_real_idx]) # T = H * W / patch_size ** 2
         t = self.t_embedder(t)                   # (N, D)
         y = self.y_embedder(y, self.training)    # (N, D)
@@ -325,8 +322,7 @@ class MultiScaleDiT(nn.Module):
                 x = block(x, c)         # (N, T_sum, D)
             res_list = []
             for idx, cur_x in enumerate(x):
-                cur_real_idx = real_idxs[idx]
-                res_list.append(self.unpatchify(self.final_layers[cur_real_idx](cur_x, c)))
+                res_list.append(self.unpatchify(self.final_layers[i + self.num_levels - len(x)](cur_x, c)))
         else:  # this is not supported
             x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
             for block in self.blocks:
@@ -425,7 +421,7 @@ def create_network(config):
         raise NotImplementedError("The original ADM model is not implemented in this code.")
     
     return MultiScaleDiT_models[config.model_type](
-        input_size=[config.image_size // config.f, config.image_size // config.f // 2],
+        input_size=config.input_size,
         in_channels=config.num_in_channels,
         class_dropout_prob=config.label_dropout,
         num_classes=config.num_classes,
