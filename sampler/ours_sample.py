@@ -125,3 +125,96 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
         return denoised_scale_0_final
     else:
         return return_images
+
+
+def ours_sample_diagnose(z1_data, models, scale_selector, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):
+    if args.method in ADAPTIVE_SOLVER:
+        options = {"dtype": torch.float64}
+    else:
+        options = {"step_size": args.step_size, "perturb": args.perturb}
+    if args.compute_nfe:  # not implemented error
+        # model.count_nfe = True
+        models = NFECount(models).to(noise_gaussian_scale_0.device)  # count wrapper
+
+    def get_denoiser_from_model(one_model):
+        def denoiser(t, x_0):
+            if args.cfg_scale > 1.0:
+                return one_model.forward_with_cfg(t, x_0, **model_kwargs)
+            else:
+                return one_model(t, x_0, **model_kwargs)
+        return denoiser, one_model.parameters()
+    
+    partial_odeint = partial(odeint, method=args.method, options=options, atol=args.atol, rtol=args.rtol,
+                            adjoint_method=args.method, adjoint_atol=args.atol, adjoint_rtol=args.rtol, )
+    return_images = []
+    if args.num_levels == 2:
+        if scale_selector == 1:
+            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[-1])
+            # generating the smallest_scale
+            current_t = torch.tensor([0.0, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+            if use_lfm:
+                noise_gaussian_scale_1 = torch.randn_like(noise_gaussian_scale_0)
+            else:
+                noise_gaussian_scale_1 = down(noise_gaussian_scale_0, 2)
+            denoised_scale_1 = partial_odeint(model_stage_1, noise_gaussian_scale_1, current_t, adjoint_params=model_stage_1_parameters)
+            denoised_scale_0_final = denoised_scale_1[-1]
+            return_images.append(denoised_scale_0_final)
+        else:
+            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1])
+            model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0])
+            noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2)
+            if use_lfm:
+                # generating the lowest scale
+                current_t = torch.tensor([1.0, 1 - args.time_seg_small, 0.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+                denoised_scale_1 = partial_odeint(model_stage_1, torch.randn_like(noise_gaussian_scale_0), current_t, adjoint_params=model_stage_1_parameters)  # eq 10
+                assert len(denoised_scale_1) == 3, "should have 3 outputs"
+                # z1_data_inf = denoised_scale_1[-1]
+                # denoised_scale_1 = (1 - args.time_seg_small) * noise_laplacians[1] + args.time_seg_small * down(z1_data_inf, 2) 
+                denoised_scale_1 = down(denoised_scale_1[1], 2)
+            # return_images.append(up(denoised_scale_1[-1]))
+            else:
+                z1_data_inf = z1_data
+                denoised_scale_1 = (1 - args.time_seg_small) * noise_laplacians[1] + args.time_seg_small * down(z1_data_inf, 2) 
+            # generating the largest scale
+            current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0]*(1 - args.time_seg_small), denoised_scale_1]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
+            final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
+            # recover from laplacian
+            if use_lfm:
+                # denoised_scale_0_final = z1_data_inf
+                # denoised_scale_0_final = final_scale_0 + up(down(z1_data_inf, 2))  # this is bad
+                denoised_scale_0_final = final_scale_0 + up(final_scale_1)  # this is ok
+            else:
+                denoised_scale_0_final = final_scale_0 + up(final_scale_1)
+            return_images.append(denoised_scale_0_final)
+    else:
+        # prepare models
+        model_stage_2, model_stage_2_parameters = get_denoiser_from_model(scale=2)
+        model_stage_1, model_stage_1_parameters = get_denoiser_from_model(scale=1)
+        model_stage_0, model_stage_0_parameters = get_denoiser_from_model(scale=0)
+        # generating the lowest scale
+        current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        noise_gaussian_scale_2 = down(noise_gaussian_scale_0, 4)
+        denoised_scale_2 = partial_odeint(model_stage_2, noise_gaussian_scale_2, current_t, adjoint_params=model_stage_2_parameters)  # eq 10
+        assert len(denoised_scale_2) == 3, "should have 3 outputs"
+        noise_gaussian_scale_2_t_small, noise_gaussian_scale_2_final = denoised_scale_2[1], denoised_scale_2[-1]
+        noise_gaussian_scale_2_final_full_scale = up(up(noise_gaussian_scale_2_final))
+        return_images.append(noise_gaussian_scale_2_final_full_scale)  # this should be clean lowest scale images
+        # generating the middle scale
+        noised_image_scale_1 = up(noise_gaussian_scale_2_t_small) + (1 - TIME_SEG_SMALL)*(down(noise_gaussian_scale_0, 2) - up(down(noise_gaussian_scale_0, 4)))  # eq 11
+        current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        denoised_scale_1 = partial_odeint(model_stage_1, noised_image_scale_1, current_t, adjoint_params=model_stage_1_parameters)  # eq 12
+        assert len(denoised_scale_1) == 3, "should have 3 outputs"
+        noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
+        noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
+        return_images.append(noise_gaussian_scale_1_final_full_scale)
+        noised_image_scale_0 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
+        current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
+        denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
+        return_images.append(denoised_scale_0_final)
+    if args.compute_nfe:
+        return torch.cat(return_images), models.nfe
+    if largest_only:
+        return denoised_scale_0_final
+    else:
+        return torch.cat(return_images)
