@@ -250,13 +250,18 @@ def train(args):
                         if args.image_space:
                             fake_image = fake_sample
                         elif args.use_flexvar_vae:
-                            quant, _, _ = vae_local.quantize(fake_sample / args.scale_factor)  # not using scale factor in imagenet?
-                            fake_image = vae_local.decode(quant)
+                            fake_image = []
+                            for one_fake_s in fake_sample:
+                                quant, _, _ = vae_local.quantize(one_fake_s / args.scale_factor)  # not using scale factor in imagenet?
+                                one_fake_image = vae_local.decode(quant)
+                                fake_image.append(one_fake_image)
                         else:
                             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
                     if not args.close_wandb:
                         wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
-                        wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
+                        wandb_tracker.log({"samples": wandb.Image(fake_image[-1])}, step=global_step)
+                        if len(fake_image) > 0:
+                            wandb_tracker.log({"first_stage_samples": wandb.Image(fake_image[0])}, step=global_step)
                     # image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     # torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
                     # accelerator.print(f"Saved image at path {image_save_path}.")
