@@ -10,27 +10,27 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
     # take in the data and t
     # 0 is real noise, 1 is real data
     assert scale_selector in [0, 1, 2], "scale selector should be 0, 1, or 2"
-    # z_1_all_scales = generate_laplacian_pyramid(z_1_data, num_levels, disable_residual=False, use_bilinear_up=use_bilinear_up)
+    z_1_all_scales = generate_laplacian_pyramid(z_1_data, num_levels)
     if num_levels == 2:
-        z_0_noise = torch.randn_like(z_1_data[0])
+        z_0_noise = torch.randn_like(z_1_data)
         if scale_selector == 1:
             if use_lfm:
                 mu_k_x_1_data = t * z_1_data
                 d_mu_k_dt = z_1_data
             else:
                 z_0_noise = down(z_0_noise, 2)
-                mu_k_x_1_data = t * z_1_data[1]  # eq 3.1
-                d_mu_k_dt = z_1_data[1]
+                mu_k_x_1_data = t * z_1_all_scales[1]  # eq 3.1
+                d_mu_k_dt = z_1_all_scales[1]
             x_t = (1 - t) * z_0_noise + mu_k_x_1_data  # eq 7
             u = - z_0_noise + d_mu_k_dt  # eq 8
             loss_scales = [1.0]
         else:  # scale_selector = 0
-            # noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels, disable_residual=False, use_bilinear_up=use_bilinear_up)
-            x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_data[0] + (1 - t) * z_0_noise  # eq 3.3
-            x_t_1 = t * z_1_data[1] + (1 - t) * down(z_0_noise, 2)
+            noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
+            x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + (1 - t) * noise_laplacian[0]  # eq 3.3
+            x_t_1 = t * z_1_all_scales[1] + (1 - t) * noise_laplacian[1]
             x_t = tuple([x_t_0, x_t_1])
-            u_0 = 1 / (1 - time_seg_small) * z_1_data[0] - z_0_noise  # eq 3.4
-            u_1 = z_1_data[1] - down(z_0_noise, 2)
+            u_0 = 1 / (1 - time_seg_small) * z_1_all_scales[0] - noise_laplacian[0]  # eq 3.4
+            u_1 = z_1_all_scales[1] - noise_laplacian[1]
             u = [u_0, u_1]
             loss_scales = [0.5 * (1 - time_seg_small), 0.5] # implement loss balance factors here
     else:
@@ -85,20 +85,19 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
         else:
             model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1])
             model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0])
-            # noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2)
+            noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2)
             # generating the lowest scale
             current_t = torch.tensor([0.0, args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_scale_1 = partial_odeint(model_stage_1, down(noise_gaussian_scale_0, 2), current_t, adjoint_params=model_stage_1_parameters)  # eq 10
+            denoised_scale_1 = partial_odeint(model_stage_1, noise_laplacians[1], current_t, adjoint_params=model_stage_1_parameters)  # eq 10
             assert len(denoised_scale_1) == 3, "should have 3 outputs"
-            return_images.append(denoised_scale_1[-1])
+            return_images.append(up(denoised_scale_1[-1]))
             # generating the largest scale
             # noised_image_scale_0 = up(denoised_scale_1[1]) + (1 - args.time_seg_small)*(noise_gaussian_scale_0 - up(noise_gaussian_scale_1))  # eq 13
             current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_gaussian_scale_0*(1 - args.time_seg_small), denoised_scale_1[1]]), 
-                                                current_t, adjoint_params=model_stage_0_parameters)  # eq 14
+            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0]*(1 - args.time_seg_small), denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
             final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
             # recover from laplacian
-            denoised_scale_0_final = final_scale_0
+            denoised_scale_0_final = final_scale_0 + up(final_scale_1)
             return_images.append(denoised_scale_0_final)
     else: # not implemented yet
         # prepare models

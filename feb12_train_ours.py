@@ -197,16 +197,14 @@ def train(args):
             elif is_latent_data:
                 z_1_data = x_1_data * args.scale_factor
             else:
-                # build hierarchies here
-                z_1_data = [first_stage_model.encode(one_d).latent_dist.sample().mul_(args.scale_factor) for one_d in [x_1_data, down(x_1_data, 2)]]
-                # z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
+                z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
             
             if accelerator.is_main_process and iteration == 0:
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
                         sample_num = 4
-                        rand = torch.randn_like(z_1_data[0])[:sample_num]
+                        rand = torch.randn_like(z_1_data)[:sample_num]
                         if y is not None:
                             if sample_num > args.num_classes: # used in Celeb
                                 class_sample = torch.randint(0, args.num_classes, size=(sample_num,), device=device)
@@ -241,15 +239,10 @@ def train(args):
                         if args.image_space:
                             fake_image = fake_sample
                         else:
-                            if type(fake_sample) == list:
-                                fake_image = [first_stage_model.decode(one_sample / args.scale_factor).sample for one_sample in fake_sample]
-                            else:
-                                fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+                            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
                     if not args.close_wandb:
                         wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
-                        wandb_tracker.log({"samples": wandb.Image(fake_image[0])}, step=global_step)
-                        if scale_selector == 0:
-                            wandb_tracker.log({"samples_small": wandb.Image(fake_image[1])}, step=global_step)
+                        wandb_tracker.log({"samples": wandb.Image(fake_image)}, step=global_step)
                     # image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     # torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
                     # accelerator.print(f"Saved image at path {image_save_path}.")
@@ -282,16 +275,13 @@ def train(args):
                 train_epoch_loss = 0.0
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
-            t = torch.rand((z_1_data[0].size(0),), dtype=dtype, device=device)  # in [0, 1]
-            # scale_selector = random.randint(0, args.num_levels - 1)
-            if args.large_stage_only:
-                scale_selector = 0
+            t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
             if args.num_levels == 2:                    
                 if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
                     if t_schedule == "linear":
                         t = args.time_seg_small + t * (1 - args.time_seg_small)
                     elif t_schedule == "log":
-                        t = args.time_seg_small * ((1 / args.time_seg_small) ** t)
+                        t =  args.time_seg_small * ((1 / args.time_seg_small) ** t)
                     else:
                         assert NotImplementedError("Not supported schedulers")
                 else: # small res trained throughout the [0, 1]
@@ -314,7 +304,7 @@ def train(args):
                 report_dict["epoch"] = epoch
                 report_dict["loss"] = loss.item()
             else:
-                loss = F.mse_loss(v[0], u[0]) * loss_scales[0]
+                loss = F.mse_loss(v, u)
                 report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item()
             loss.backward()
@@ -335,8 +325,11 @@ def train(args):
                     # Measure training speed:
                     end_time = time()
                     steps_per_sec = log_steps / (end_time - start_time)
-                    accelerator.print("epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
-                            epoch, iteration, loss.item(), steps_per_sec))
+                    accelerator.print(
+                        "epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
+                            epoch, iteration, loss.item(), steps_per_sec
+                        )
+                    )
                     # Reset monitoring variables:
                     log_steps = 0
         if not args.no_lr_decay:
@@ -432,7 +425,6 @@ if __name__ == "__main__":
 
     # debugging
     parser.add_argument("--overfit_exp", action="store_true", default=False)
-    parser.add_argument("--large_stage_only", action="store_true", default=False)
     parser.add_argument("--bilinear_up", action="store_true", default=False)
 
     # training
