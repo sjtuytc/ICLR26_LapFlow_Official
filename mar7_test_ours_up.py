@@ -24,12 +24,15 @@ from sampler.random_util import get_generator
 from torch import nn
 from torch.multiprocessing import Process
 from tqdm import tqdm
-from sampler.ours_sample import ours_sample_diagnose
+from sampler.ours_sample import ours_sample_diagnose, down
 from PIL import Image
 import lmdb
 import torchvision.transforms as transforms
 import io
 from datasets_prep.lmdb_datasets import LMDBDataset
+from datasets_prep import ImageNet, ImageFolder
+from datasets_prep.data_transforms import center_crop_arr
+from models import VQ_models
 
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
@@ -197,6 +200,50 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         real_img_dir = args.real_img_dir
     dtype = torch.float32
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
+    
+    # start play with FlexVAR-VAE
+    flex_vae_path = "saved_info/FlexVAE.pth"
+    vae_local = VQ_models['VQ-16'](codebook_size=8912, codebook_embed_dim=32)
+    vae_local.eval()
+    [p.requires_grad_(False) for p in vae_local.parameters()]
+    vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
+    vae_local = vae_local.to(device)
+
+    imagenet_transform = transforms.Compose(
+        [
+            transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, 256)),
+            transforms.RandomHorizontalFlip(),
+            transforms.ToTensor(),
+            transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+        ]
+    )
+    # imagenet start
+    dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
+    # imagenet end
+    # # celeba start
+    # train_transform = transforms.Compose(
+    #         [
+    #             transforms.Resize(args.image_size),
+    #             transforms.RandomHorizontalFlip(),
+    #             transforms.ToTensor(),
+    #             transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+    #         ]
+    #     )
+    # data_dir = "data/celeba-lmdb"
+    # dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
+    # # celeba ends
+    indices = random.sample(range(len(dataset)), args.batch_size)
+    batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
+    torchvision.utils.save_image(batch, "original_image.png")
+    cont_encode = vae_local.encode_conti(batch)
+    quant, _, _ = vae_local.quantize(down(cont_encode, 2))
+    decoded_image = vae_local.decode(quant)
+    decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
+    torchvision.utils.save_image(decoded_image, "test_down_decode.png")
+    quant, _, _ = vae_local.encode(batch)
+    decoded_image = vae_local.decode(quant)
+    decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
+    torchvision.utils.save_image(decoded_image, "full_decode.png")
     if not test_dataset_fid:
         first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
         parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
@@ -306,7 +353,7 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
                 ]
             )
         data_dir = "data/celeba-lmdb"
-        dataset = LMDBDataset(root=data_dir, name="celeba", train=False, transform=train_transform)  # for validation train=False
+        dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
         indices = random.sample(range(len(dataset)), args.batch_size)
         batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
         if not test_dataset_fid:
@@ -342,15 +389,14 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         pbar = range(iters_needed)
         pbar = tqdm(pbar) if rank == 0 else pbar
         total = 0
-
         for i in pbar:
             with torch.no_grad():
-                if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
+                if not os.path.exists("{}/{}.png".format(save_dir, rank + total)):
                     fake_image = run_sampling(args.batch_size, generator)
                     fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
                     for j, x in enumerate(fake_image):
                         index = j * args.world_size + rank + total
-                        torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
+                        torchvision.utils.save_image(x, "{}/{}.png".format(save_dir, index))
                 if rank == 0:
                     print("generating batch ", i)
                 total += global_batch_size

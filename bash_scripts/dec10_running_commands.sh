@@ -387,3 +387,7 @@ CUDA_VISIBLE_DEVICES=1 python evaluate_vae.py --data data/cifar10 --root checkpo
         --checkpoint checkpoints/vae2/checkpoint.pt --num_process_per_node 1 --fid_dir checkpoints/vae_fid \
         --fid_eval --nll_eval --master_address localhost
 
+# FlexVAR
+torchrun --nnodes=1 --nproc_per_node=2 --node_rank=0  eval_c2i.py  --batch_size 4  --cfg 2.5 --top_k 900 \
+                                                                    --maxpn 16  --infer_patch_nums $args_infer_patch_nums \
+                                                                    --depth 20 --var_ckpt pretrained/FlexVARd20-epo249.pth
