@@ -33,7 +33,7 @@ from datasets_prep.lmdb_datasets import LMDBDataset
 from datasets_prep import ImageNet, ImageFolder
 from datasets_prep.data_transforms import center_crop_arr
 from models import VQ_models
-
+import torch.nn.functional as F
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
@@ -244,6 +244,7 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
     decoded_image = vae_local.decode(quant)
     decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
     torchvision.utils.save_image(decoded_image, "full_decode.png")
+    vae_embedding = F.normalize(vae_local.quantize.embedding.weight, p=2, dim=-1)
     if not test_dataset_fid:
         first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
         parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
@@ -391,12 +392,12 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         total = 0
         for i in pbar:
             with torch.no_grad():
-                if not os.path.exists("{}/{}.png".format(save_dir, rank + total)):
+                if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
                     fake_image = run_sampling(args.batch_size, generator)
                     fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
                     for j, x in enumerate(fake_image):
                         index = j * args.world_size + rank + total
-                        torchvision.utils.save_image(x, "{}/{}.png".format(save_dir, index))
+                        torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
                 if rank == 0:
                     print("generating batch ", i)
                 total += global_batch_size

@@ -391,3 +391,5 @@ CUDA_VISIBLE_DEVICES=1 python evaluate_vae.py --data data/cifar10 --root checkpo
 torchrun --nnodes=1 --nproc_per_node=2 --node_rank=0  eval_c2i.py  --batch_size 4  --cfg 2.5 --top_k 900 \
                                                                     --maxpn 16  --infer_patch_nums $args_infer_patch_nums \
                                                                     --depth 20 --var_ckpt pretrained/FlexVARd20-epo249.pth
+
+python openai_evaluator.py vis/VIRTUAL_imagenet256_labeled.npz vis/eval_c2i/d20_cfg2.5_shape256_9step_maxpn16.npz

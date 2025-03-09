@@ -23,6 +23,7 @@ from copy import deepcopy
 from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from datasets_prep import get_dataset
+from models import VQ_models
 from models import create_network as single_scale_create_network
 from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
@@ -114,13 +115,20 @@ def train(args):
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
 
-    first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
-    first_stage_model = first_stage_model.eval()
-    first_stage_model.train = False
-    for param in first_stage_model.parameters():
-        param.requires_grad = False
-
-    accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
+    if args.use_flexvar_vae:
+        flex_vae_path = "saved_info/FlexVAE.pth"
+        vae_local = VQ_models['VQ-16'](codebook_size=8912, codebook_embed_dim=32)
+        vae_local.eval()
+        [p.requires_grad_(False) for p in vae_local.parameters()]
+        vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
+        vae_local = vae_local.to(device)
+    else:
+        first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
+        first_stage_model = first_stage_model.eval()
+        first_stage_model.train = False
+        for param in first_stage_model.parameters():
+            param.requires_grad = False
+        accelerator.print("AutoKL size: {:.3f}MB".format(get_weight(first_stage_model)))
     total_weights = sum([get_weight(model) for model in [training_model]])
     accelerator.print("Training model size: {:.3f}MB".format(total_weights))
     if args.use_origin_adm:
@@ -197,7 +205,10 @@ def train(args):
             elif is_latent_data:
                 z_1_data = x_1_data * args.scale_factor
             else:
-                z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
+                if args.use_flexvar_vae:
+                    z_1_data = vae_local.encode_conti(x_1_data).mul_(args.scale_factor)
+                else:
+                    z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
             
             if accelerator.is_main_process and iteration == 0:
                 if epoch % args.plot_every == 0:
@@ -238,6 +249,9 @@ def train(args):
                             fake_sample = fake_sample_w_o_cfg
                         if args.image_space:
                             fake_image = fake_sample
+                        elif args.use_flexvar_vae:
+                            quant, _, _ = vae_local.quantize(fake_sample / args.scale_factor)  # not using scale factor in imagenet?
+                            fake_image = vae_local.decode(quant)
                         else:
                             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
                     if not args.close_wandb:
@@ -265,7 +279,7 @@ def train(args):
                     content_save_path = os.path.join(exp_path, f"content.pth")
                     torch.save(content, tmp_path)
                     os.replace(tmp_path, content_save_path)
-                
+
                 if train_epoch_loss < best_epoch_loss:
                     best_epoch_loss = train_epoch_loss
                     torch.save(content, os.path.join(exp_path, "model_best.pth"))
@@ -449,6 +463,7 @@ if __name__ == "__main__":
     parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")
     parser.add_argument("--no_lr_decay", action="store_true", default=False)
 
+    parser.add_argument("--use_flexvar_vae", action="store_true", default=False, help="use flexVAR vae")
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
     parser.add_argument("--use_mot", action="store_true", default=False, help="use MOT or not")
     parser.add_argument("--ema_decay", type=float, default=0.9, help="decay rate for EMA")

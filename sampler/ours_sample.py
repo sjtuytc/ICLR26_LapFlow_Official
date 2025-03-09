@@ -123,7 +123,7 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
     if largest_only:
         return denoised_scale_0_final
     else:
-        return return_images
+        return torch.cat(return_images)
 
 
 def ours_sample_diagnose(z1_data, models, scale_selector, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):
