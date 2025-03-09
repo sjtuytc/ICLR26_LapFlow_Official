@@ -284,7 +284,7 @@ if __name__ == "__main__":
     parser.add_argument("--compute_fid", action="store_true", default=False, help="whether or not compute FID")
     parser.add_argument("--compute_nfe", action="store_true", default=False, help="whether or not compute NFE")
     parser.add_argument("--measure_time", action="store_true", default=False, help="wheter or not measure time")
-    parser.add_argument("--epoch_id", type=int, default=1000)
+    parser.add_argument("--epoch_id", type=str, default=1000)
     parser.add_argument("--n_sample", type=int, default=50000, help="number of sampled images")
 
     parser.add_argument(
