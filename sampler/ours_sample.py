@@ -90,7 +90,7 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
             current_t = torch.tensor([0.0, args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
             denoised_scale_1 = partial_odeint(model_stage_1, noise_laplacians[1], current_t, adjoint_params=model_stage_1_parameters)  # eq 10
             assert len(denoised_scale_1) == 3, "should have 3 outputs"
-            return_images.append(up(denoised_scale_1[-1]))
+            return_images.append(denoised_scale_1[-1])
             # generating the largest scale
             # noised_image_scale_0 = up(denoised_scale_1[1]) + (1 - args.time_seg_small)*(noise_gaussian_scale_0 - up(noise_gaussian_scale_1))  # eq 13
             current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
