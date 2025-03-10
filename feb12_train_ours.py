@@ -83,6 +83,8 @@ def train(args):
         pin_memory=True,
         drop_last=True,
     )
+    if args.zelin_dev:
+        args.exp = 'Tune' + args.exp
     exp = args.exp + f"_scale_{args.scale_selector}"
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
@@ -122,6 +124,11 @@ def train(args):
         [p.requires_grad_(False) for p in vae_local.parameters()]
         vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
         vae_local = vae_local.to(device)
+    elif args.zelin_dev:
+        from cosmos_tokenizer.image_lib import ImageTokenizer
+        model_name = "Cosmos-0.1-Tokenizer-CI8x8"
+        vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
+        vae_decoder = ImageTokenizer(checkpoint_dec=f'saved_info/{model_name}/decoder.jit').to(device)
     else:
         first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
         first_stage_model = first_stage_model.eval()
@@ -204,11 +211,13 @@ def train(args):
                 z_1_data = x_1_data
             elif is_latent_data:
                 z_1_data = x_1_data * args.scale_factor
+            elif args.use_flexvar_vae:
+                z_1_data = vae_local.encode_conti(x_1_data).mul_(args.scale_factor)
+            elif args.zelin_dev:
+                (latent, ) = vae_encoder.encode(x_1_data)
+                z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
             else:
-                if args.use_flexvar_vae:
-                    z_1_data = vae_local.encode_conti(x_1_data).mul_(args.scale_factor)
-                else:
-                    z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
+                z_1_data = first_stage_model.encode(x_1_data).latent_dist.sample().mul_(args.scale_factor)
             
             if accelerator.is_main_process and iteration == 0:
                 if epoch % args.plot_every == 0:
@@ -256,11 +265,17 @@ def train(args):
                                 one_fake_image = vae_local.decode(quant)
                                 fake_image.append(one_fake_image)
                         else:
-                            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+                            fake_image = []
+                            for one_fake_s in fake_sample:
+                                if args.zelin_dev:
+                                    one_fake_image = vae_decoder.decode(one_fake_s.to(torch.bfloat16) / args.scale_factor)
+                                else:
+                                    one_fake_image = first_stage_model.decode(one_fake_s / args.scale_factor).sample
+                                fake_image.append(one_fake_image)
                     if not args.close_wandb:
                         wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
                         wandb_tracker.log({"samples": wandb.Image(fake_image[-1])}, step=global_step)
-                        if len(fake_image) > 0:
+                        if len(fake_image) > 1:
                             wandb_tracker.log({"first_stage_samples": wandb.Image(fake_image[0])}, step=global_step)
                     # image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     # torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
@@ -339,14 +354,14 @@ def train(args):
                 update_ema(ema, training_model_module, decay=args.ema_decay)
             global_step += 1
             log_steps += 1
-            if iteration % 100 == 5:
+            if iteration % 100 == 5 or iteration == len(data_loader) - 1:
                 if accelerator.is_main_process:
                     # Measure training speed:
                     end_time = time()
                     steps_per_sec = log_steps / (end_time - start_time)
                     accelerator.print(
-                        "epoch {} iteration{}, Loss: {}, Train Steps/Sec: {:.2f}".format(
-                            epoch, iteration, loss.item(), steps_per_sec
+                        "epoch {} iteration{}, Loss: {}, train epoch loss: {:.4f}, best epoch loss:{:.4f}, Train Steps/Sec: {:.2f}".format(
+                            epoch, iteration, loss.item(), train_epoch_loss, best_epoch_loss, steps_per_sec
                         )
                     )
                     # Reset monitoring variables:
@@ -445,6 +460,7 @@ if __name__ == "__main__":
     # debugging
     parser.add_argument("--overfit_exp", action="store_true", default=False)
     parser.add_argument("--bilinear_up", action="store_true", default=False)
+    parser.add_argument("--zelin_dev", action="store_true", default=False)
 
     # training
     parser.add_argument("--run_id", type=str, default="")

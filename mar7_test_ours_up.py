@@ -200,15 +200,22 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         real_img_dir = args.real_img_dir
     dtype = torch.float32
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    
-    # start play with FlexVAR-VAE
-    flex_vae_path = "saved_info/FlexVAE.pth"
-    vae_local = VQ_models['VQ-16'](codebook_size=8912, codebook_embed_dim=32)
-    vae_local.eval()
-    [p.requires_grad_(False) for p in vae_local.parameters()]
-    vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
-    vae_local = vae_local.to(device)
+    vae_type = 'cosmos'
+    if vae_type == 'cosmos':
+        from cosmos_tokenizer.image_lib import ImageTokenizer
+        model_name = "Cosmos-0.1-Tokenizer-CI8x8"
+        vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
+        vae_decoder = ImageTokenizer(checkpoint_dec=f'saved_info/{model_name}/decoder.jit').to(device)
+    else:
+        # start play with FlexVAR-VAE
+        flex_vae_path = "saved_info/FlexVAE.pth"
+        vae_local = VQ_models['VQ-16'](codebook_size=8912, codebook_embed_dim=32)
+        vae_local.eval()
+        [p.requires_grad_(False) for p in vae_local.parameters()]
+        vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
+        vae_local = vae_local.to(device)
 
+    # # imagenet start
     imagenet_transform = transforms.Compose(
         [
             transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, 256)),
@@ -217,34 +224,39 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
             transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         ]
     )
-    # imagenet start
-    dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
-    # imagenet end
-    # # celeba start
-    # train_transform = transforms.Compose(
-    #         [
-    #             transforms.Resize(args.image_size),
-    #             transforms.RandomHorizontalFlip(),
-    #             transforms.ToTensor(),
-    #             transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-    #         ]
-    #     )
-    # data_dir = "data/celeba-lmdb"
-    # dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
-    # # celeba ends
-    # indices = random.sample(range(len(dataset)), args.batch_size)
-    # batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
-    # torchvision.utils.save_image(batch, "original_image.png")
-    # cont_encode = vae_local.encode_conti(batch)
-    # quant, _, _ = vae_local.quantize(down(cont_encode, 2))
-    # decoded_image = vae_local.decode(quant)
-    # decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
-    # torchvision.utils.save_image(decoded_image, "test_down_decode.png")
-    # quant, _, _ = vae_local.encode(batch)
-    # decoded_image = vae_local.decode(quant)
-    # decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
-    # torchvision.utils.save_image(decoded_image, "full_decode.png")
-    # vae_embedding = F.normalize(vae_local.quantize.embedding.weight, p=2, dim=-1)
+    # dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
+    # # imagenet end
+    # celeba start
+    train_transform = transforms.Compose(
+            [
+                transforms.Resize(args.image_size),
+                transforms.RandomHorizontalFlip(),
+                transforms.ToTensor(),
+                # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+            ]
+        )
+    data_dir = "data/celeba-lmdb"
+    dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
+    # celeba ends
+    indices = random.sample(range(len(dataset)), args.batch_size)
+    batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
+    torchvision.utils.save_image(batch, "original_image.png")
+    if vae_type == 'cosmos':
+        (latent, ) = vae_encoder.encode(batch)
+        z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
+        decoded_image = vae_decoder.decode(z_1_data.to(torch.bfloat16) / args.scale_factor)
+        torchvision.utils.save_image(decoded_image, "full_decode.png")
+    else:
+        cont_encode = vae_local.encode_conti(batch)
+        quant, _, _ = vae_local.quantize(down(cont_encode, 2))
+        decoded_image = vae_local.decode(quant)
+        decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
+        torchvision.utils.save_image(decoded_image, "test_down_decode.png")
+        quant, _, _ = vae_local.encode(batch)
+        decoded_image = vae_local.decode(quant)
+        decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
+        torchvision.utils.save_image(decoded_image, "full_decode.png")
+        vae_embedding = F.normalize(vae_local.quantize.embedding.weight, p=2, dim=-1)
     if not test_dataset_fid:
         first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
         parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
