@@ -46,7 +46,8 @@ def ours_test(rank, gpu, args):
     torch.cuda.manual_seed_all(seed)
 
     device = torch.device("cuda:{}".format(gpu))
-
+    if args.zelin_dev:
+        args.exp = 'Tune' + args.exp
     if args.dataset == "cifar10":
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
@@ -81,19 +82,29 @@ def ours_test(rank, gpu, args):
         real_img_dir = args.real_img_dir
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
-    first_stage_model = first_stage_model.eval()
-    first_stage_model.train = False
-    for param in first_stage_model.parameters():
-        param.requires_grad = False
+    if args.zelin_dev:
+        from cosmos_tokenizer.image_lib import ImageTokenizer
+        model_name = "Cosmos-0.1-Tokenizer-CI8x8"
+        vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
+        vae_decoder = ImageTokenizer(checkpoint_dec=f'saved_info/{model_name}/decoder.jit').to(device)
+    else:
+        first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
+        first_stage_model = first_stage_model.eval()
+        first_stage_model.train = False
+        for param in first_stage_model.parameters():
+            param.requires_grad = False
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     dtype = torch.float32
 
     # load model scale 0
-    image_res_largest = args.image_size // args.f
-    args.input_size = [image_res_largest // 2, image_res_largest]
-    testing_model = multi_scale_create_network(args).to(device, dtype=dtype)
-    model_exp_path = os.path.join(parent_dir, args.exp)
+    if args.use_lfm:
+        testing_model = single_scale_create_network(args).to(device, dtype=dtype)
+        model_exp_path = os.path.join(parent_dir, args.exp + "_scale_1")
+    else:
+        image_res_largest = args.image_size // args.f
+        args.input_size = [image_res_largest // 2, image_res_largest]
+        testing_model = multi_scale_create_network(args).to(device, dtype=dtype)
+        model_exp_path = os.path.join(parent_dir, args.exp)
     if args.epoch_id != "best" and int(args.epoch_id) < 0:
         print("Loading content model...")
         model_ckpt = torch.load(
@@ -156,7 +167,7 @@ def ours_test(rank, gpu, args):
                 model_kwargs = dict(y=y)
 
         if not args.use_karras_samplers:
-            fake_sample = ours_sample_from_model(testing_model, x, model_kwargs, args, use_lfm=False, largest_only=True)
+            fake_sample = ours_sample_from_model(testing_model, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 
@@ -165,8 +176,10 @@ def ours_test(rank, gpu, args):
 
         if args.image_space:
             fake_image = fake_sample
+        elif args.zelin_dev:
+            fake_image = vae_decoder.decode(fake_sample[-1].to(torch.bfloat16) / args.scale_factor)
         else:
-            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
+            fake_image = first_stage_model.decode(fake_sample[-1] / args.scale_factor).sample
         return fake_image
 
     if args.compute_fid:
@@ -324,7 +337,9 @@ if __name__ == "__main__":
     parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
     parser.add_argument("--perturb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
-
+    parser.add_argument("--use_lfm", action="store_true", default=False)
+    parser.add_argument("--zelin_dev", action="store_true", default=False)
+    
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")
     parser.add_argument("--num_process_per_node", type=int, default=1, help="number of gpus")

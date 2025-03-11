@@ -319,6 +319,10 @@ def train(args):
                     else:
                         assert NotImplementedError("Not supported schedulers")
                 else: # small res trained throughout the [0, 1]
+                    # if args.zelin_dev :
+                    #     epsilon = 1e-3
+                    #     t = t * (1 - epsilon)
+                    # else:
                     t = t
             else:
                 assert t_schedule == "linear", "Only linear schedule is supported for now"
@@ -326,7 +330,7 @@ def train(args):
                 t = time_segments[scale_selector] + t * (time_segments[scale_selector + 1] - time_segments[scale_selector])
             t = t.view(-1, 1, 1, 1)
             u, x_t, loss_scales = generate_xt_and_u(args.time_segments, args.time_seg_small, z_1_data, t, scale_selector, 
-                                                    num_levels=args.num_levels, use_lfm=args.use_lfm, use_bilinear_up=args.bilinear_up)
+                                                    num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
             # estimate velocity
             v = training_model(t.squeeze(), x_t, y)
             report_dict, loss = {}, 0
@@ -340,7 +344,7 @@ def train(args):
             else:
                 loss = F.mse_loss(v, u)
                 report_dict = {"loss": loss.item(), "epoch": epoch}
-            train_epoch_loss += loss.item()
+            train_epoch_loss += loss.item() * len(x)
             loss.backward()
             grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=1.0)
             report_dict["grad_norm"] = grad_norm_tensor.item()
@@ -479,6 +483,7 @@ if __name__ == "__main__":
     parser.add_argument("--num_epoch", type=int, default=1200)
 
     parser.add_argument("--lr", type=float, default=5e-4, help="learning rate g")
+    parser.add_argument("--epsilon", type=float, help="to stable training and sampling")
 
     parser.add_argument("--beta1", type=float, default=0.5, help="beta1 for adam")
     parser.add_argument("--beta2", type=float, default=0.9, help="beta2 for adam")

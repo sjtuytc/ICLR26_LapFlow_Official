@@ -1,4 +1,5 @@
 import torch
+import numpy as np
 import torch.nn as nn
 from functools import partial
 from torchdiffeq import odeint_adjoint as odeint
@@ -6,7 +7,7 @@ import torch.nn.functional as F
 from sampler.edify_image_sample import NFECount, down, up, generate_laplacian_pyramid, ADAPTIVE_SOLVER, FIXER_SOLVER, LAPLACIAN_SCALING_FACTOR
 
 
-def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm, use_bilinear_up=False):
+def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm, args, use_bilinear_up=False):
     # take in the data and t
     # 0 is real noise, 1 is real data
     assert scale_selector in [0, 1, 2], "scale selector should be 0, 1, or 2"
@@ -15,15 +16,23 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
         z_0_noise = torch.randn_like(z_1_data)
         if scale_selector == 1:
             if use_lfm:
-                mu_k_x_1_data = t * z_1_data
-                d_mu_k_dt = z_1_data
+                data_term = z_1_data
             else:
                 z_0_noise = down(z_0_noise, 2)
-                mu_k_x_1_data = t * z_1_all_scales[1]  # eq 3.1
-                d_mu_k_dt = z_1_all_scales[1]
-            x_t = (1 - t) * z_0_noise + mu_k_x_1_data  # eq 7
-            u = - z_0_noise + d_mu_k_dt  # eq 8
-            loss_scales = [1.0]
+                data_term = z_1_all_scales[1]  # eq 3.1
+            if args.zelin_dev and False:
+                alpha_t = torch.cos((1 - t) * np.pi / 2)
+                d_alpha_t = np.pi / 2 * torch.sin((1 - t) * np.pi / 2)
+                sigma_t = torch.sin((1-t) * np.pi / 2)
+                d_sigma_t = - np.pi / 2 * torch.cos((1-t) * np.pi / 2)
+                x_t = sigma_t * z_0_noise + alpha_t * data_term
+                u = d_sigma_t * z_0_noise + d_alpha_t * data_term
+                loss_scales = [2*(d_sigma_t * sigma_t - d_alpha_t * sigma_t**2 / alpha_t)]
+            else:
+                epsilon = 0 if args.epsilon is None else args.epsilon
+                x_t = (1 - (1 - epsilon) * t) * z_0_noise + t * data_term  # eq 7
+                u = - (1-epsilon) * z_0_noise + data_term  # eq 8
+                loss_scales = [1.0]
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
             x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + (1 - t) * noise_laplacian[0]  # eq 3.3
