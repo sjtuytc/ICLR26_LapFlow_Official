@@ -215,29 +215,29 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
         vae_local = vae_local.to(device)
 
-    # # imagenet start
+    # imagenet start
     imagenet_transform = transforms.Compose(
         [
             transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, 256)),
             transforms.RandomHorizontalFlip(),
             transforms.ToTensor(),
-            transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+            # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         ]
     )
-    # dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
-    # # imagenet end
-    # celeba start
-    train_transform = transforms.Compose(
-            [
-                transforms.Resize(args.image_size),
-                transforms.RandomHorizontalFlip(),
-                transforms.ToTensor(),
-                # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-            ]
-        )
-    data_dir = "data/celeba-lmdb"
-    dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
-    # celeba ends
+    dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
+    # imagenet end
+    # # celeba start
+    # train_transform = transforms.Compose(
+    #         [
+    #             transforms.Resize(args.image_size),
+    #             transforms.RandomHorizontalFlip(),
+    #             transforms.ToTensor(),
+    #             # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+    #         ]
+    #     )
+    # data_dir = "data/celeba-lmdb"
+    # dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
+    # # celeba ends
     indices = random.sample(range(len(dataset)), args.batch_size)
     batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
     torchvision.utils.save_image(batch, "original_image.png")
@@ -246,6 +246,8 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
         decoded_image = vae_decoder.decode(z_1_data.to(torch.bfloat16) / args.scale_factor)
         torchvision.utils.save_image(decoded_image, "full_decode.png")
+        decoded_image = vae_decoder.decode(down(z_1_data, 2).to(torch.bfloat16) / args.scale_factor)
+        torchvision.utils.save_image(decoded_image, "test_down_decode.png")
     else:
         cont_encode = vae_local.encode_conti(batch)
         quant, _, _ = vae_local.quantize(down(cont_encode, 2))
