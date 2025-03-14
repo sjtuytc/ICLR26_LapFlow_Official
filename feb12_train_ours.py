@@ -124,7 +124,7 @@ def train(args):
         [p.requires_grad_(False) for p in vae_local.parameters()]
         vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
         vae_local = vae_local.to(device)
-    elif args.zelin_dev:
+    elif args.cosmos:
         from cosmos_tokenizer.image_lib import ImageTokenizer
         model_name = "Cosmos-0.1-Tokenizer-CI8x8"
         vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
@@ -213,7 +213,7 @@ def train(args):
                 z_1_data = x_1_data * args.scale_factor
             elif args.use_flexvar_vae:
                 z_1_data = vae_local.encode_conti(x_1_data).mul_(args.scale_factor)
-            elif args.zelin_dev:
+            elif args.cosmos:
                 (latent, ) = vae_encoder.encode(x_1_data)
                 z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
             else:
@@ -223,7 +223,7 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        sample_num = 4
+                        sample_num = 8
                         rand = torch.randn_like(z_1_data)[:sample_num]
                         if y is not None:
                             if sample_num > args.num_classes: # used in Celeb
@@ -267,7 +267,7 @@ def train(args):
                         else:
                             fake_image = []
                             for one_fake_s in fake_sample:
-                                if args.zelin_dev:
+                                if args.cosmos:
                                     one_fake_image = vae_decoder.decode(one_fake_s.to(torch.bfloat16) / args.scale_factor)
                                 else:
                                     one_fake_image = first_stage_model.decode(one_fake_s / args.scale_factor).sample
@@ -304,8 +304,8 @@ def train(args):
                     best_epoch_loss = train_epoch_loss
                     torch.save(content, os.path.join(exp_path, "model_best.pth"))
                 
-                # if epoch % args.save_ckpt_every == 0:  # commented out to save memory
-                #     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
+                if epoch % args.save_ckpt_every == 0:  # commented out to save memory
+                    torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
@@ -465,6 +465,7 @@ if __name__ == "__main__":
     parser.add_argument("--overfit_exp", action="store_true", default=False)
     parser.add_argument("--bilinear_up", action="store_true", default=False)
     parser.add_argument("--zelin_dev", action="store_true", default=False)
+    parser.add_argument("--cosmos", action="store_true", default=False)
 
     # training
     parser.add_argument("--run_id", type=str, default="")
@@ -503,7 +504,7 @@ if __name__ == "__main__":
         default=10,
         help="save content for resuming every x epochs",
     )
-    parser.add_argument("--save_ckpt_every", type=int, default=25, help="save ckpt every x epochs")
+    parser.add_argument("--save_ckpt_every", type=int, default=50, help="save ckpt every x epochs")
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
 
     # sampling arguments

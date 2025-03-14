@@ -82,7 +82,8 @@ def ours_test(rank, gpu, args):
         real_img_dir = args.real_img_dir
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    if args.zelin_dev:
+    dtype = torch.float32
+    if args.cosmos:
         from cosmos_tokenizer.image_lib import ImageTokenizer
         model_name = "Cosmos-0.1-Tokenizer-CI8x8"
         vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
@@ -94,7 +95,6 @@ def ours_test(rank, gpu, args):
         for param in first_stage_model.parameters():
             param.requires_grad = False
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
-    dtype = torch.float32
 
     # load model scale 0
     if args.use_lfm:
@@ -167,7 +167,11 @@ def ours_test(rank, gpu, args):
                 model_kwargs = dict(y=y)
 
         if not args.use_karras_samplers:
-            fake_sample = ours_sample_from_model(testing_model, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
+            if args.zelin_dev:
+                scale = 1
+            else:
+                scale = 0
+            fake_sample = ours_sample_from_model([testing_model], scale, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 
@@ -176,10 +180,10 @@ def ours_test(rank, gpu, args):
 
         if args.image_space:
             fake_image = fake_sample
-        elif args.zelin_dev:
-            fake_image = vae_decoder.decode(fake_sample[-1].to(torch.bfloat16) / args.scale_factor)
+        elif args.cosmos:
+            fake_image = vae_decoder.decode(fake_sample.to(torch.bfloat16) / args.scale_factor)
         else:
-            fake_image = first_stage_model.decode(fake_sample[-1] / args.scale_factor).sample
+            fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         return fake_image
 
     if args.compute_fid:
@@ -338,6 +342,7 @@ if __name__ == "__main__":
     parser.add_argument("--perturb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
+    parser.add_argument("--cosmos", action="store_true", default=False)
     parser.add_argument("--zelin_dev", action="store_true", default=False)
     
     # ddp
