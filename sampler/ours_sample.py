@@ -20,14 +20,14 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             else:
                 z_0_noise = down(z_0_noise, 2)
                 data_term = z_1_all_scales[1]  # eq 3.1
-            if args.zelin_dev and False:
+            if args.zelin_dev:
                 alpha_t = torch.cos((1 - t) * np.pi / 2)
                 d_alpha_t = np.pi / 2 * torch.sin((1 - t) * np.pi / 2)
                 sigma_t = torch.sin((1-t) * np.pi / 2)
                 d_sigma_t = - np.pi / 2 * torch.cos((1-t) * np.pi / 2)
                 x_t = sigma_t * z_0_noise + alpha_t * data_term
                 u = d_sigma_t * z_0_noise + d_alpha_t * data_term
-                loss_scales = [2*(d_sigma_t * sigma_t - d_alpha_t * sigma_t**2 / alpha_t)]
+                loss_scales = [1.0]
             else:
                 epsilon = 0 if args.epsilon is None else args.epsilon
                 x_t = (1 - (1 - epsilon) * t) * z_0_noise + t * data_term  # eq 7

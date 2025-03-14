@@ -29,7 +29,7 @@ from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
-from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u, down
+from sampler.ours_sample_joint import ours_sample_from_joint_model, generate_xt_and_u_joint_ours, down, shift_t_according_to_scale
 from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
@@ -85,35 +85,12 @@ def train(args):
     )
     if args.zelin_dev:
         args.exp = 'Tune' + args.exp
-    exp = args.exp + f"_scale_{args.scale_selector}"
+    exp = args.exp
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
-
-    scale_selector = args.scale_selector
-    if scale_selector == args.num_levels - 1:  # training smallest scale
-        if not args.use_lfm:
-            args.image_size = args.image_size // 2
-        training_model = single_scale_create_network(args).to(device, dtype=dtype)
-    else:
-        assert args.num_levels == 2, "Only support two levels for now"
-        smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
-        smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
-        if not os.path.exists(smallest_model_path):
-            smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
-        smallest_scale_ckpt = torch.load(smallest_model_path, map_location=device)[f'model_dict']
-        for key in list(smallest_scale_ckpt.keys()):
-            if key.startswith("module."):
-                smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
-        args.image_size = args.image_size // 2
-        smallest_model = single_scale_create_network(args).to(device)
-        smallest_model.load_state_dict(smallest_scale_ckpt, strict=True)
-        smallest_model.eval()
-        for param in smallest_model.parameters():
-            param.requires_grad = False
-        args.image_size = args.image_size * 2
-        image_res_largest = args.image_size // args.f
-        args.input_size = [image_res_largest, image_res_largest // 2]
-        training_model = multi_scale_create_network(args).to(device, dtype=dtype)
+    image_res_largest = args.image_size // args.f
+    args.input_size = [image_res_largest, image_res_largest // 2]
+    training_model = multi_scale_create_network(args).to(device, dtype=dtype)
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
 
@@ -124,7 +101,7 @@ def train(args):
         [p.requires_grad_(False) for p in vae_local.parameters()]
         vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
         vae_local = vae_local.to(device)
-    elif args.zelin_dev:
+    elif args.cosmos:
         from cosmos_tokenizer.image_lib import ImageTokenizer
         model_name = "Cosmos-0.1-Tokenizer-CI8x8"
         vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
@@ -213,7 +190,7 @@ def train(args):
                 z_1_data = x_1_data * args.scale_factor
             elif args.use_flexvar_vae:
                 z_1_data = vae_local.encode_conti(x_1_data).mul_(args.scale_factor)
-            elif args.zelin_dev:
+            elif args.cosmos:
                 (latent, ) = vae_encoder.encode(x_1_data)
                 z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
             else:
@@ -223,7 +200,7 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        sample_num = 4
+                        sample_num = min([8, len(z_1_data)])
                         rand = torch.randn_like(z_1_data)[:sample_num]
                         if y is not None:
                             if sample_num > args.num_classes: # used in Celeb
@@ -234,11 +211,7 @@ def train(args):
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
                         sample_model = ema if args.use_ema else training_model
-                        if scale_selector == 1:  # assume two levels here
-                            sample_models_allscale = [sample_model]
-                        else:
-                            sample_models_allscale = [sample_model, smallest_model]
-                        fake_sample_w_o_cfg = ours_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
+                        fake_sample_w_o_cfg = ours_sample_from_joint_model(sample_model, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             raise NotImplementedError("multi classes are not implemented yet")
                             if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
@@ -267,7 +240,7 @@ def train(args):
                         else:
                             fake_image = []
                             for one_fake_s in fake_sample:
-                                if args.zelin_dev:
+                                if args.cosmos:
                                     one_fake_image = vae_decoder.decode(one_fake_s.to(torch.bfloat16) / args.scale_factor)
                                 else:
                                     one_fake_image = first_stage_model.decode(one_fake_s / args.scale_factor).sample
@@ -308,39 +281,24 @@ def train(args):
                 #     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
             # sample t
-            t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
-            if args.num_levels == 2:                    
-                if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
-                    if t_schedule == "linear":
-                        t = args.time_seg_small + t * (1 - args.time_seg_small)
-                    elif t_schedule == "log":
-                        t =  args.time_seg_small * ((1 / args.time_seg_small) ** t)
-                    else:
-                        assert NotImplementedError("Not supported schedulers")
-                else: # small res trained throughout the [0, 1]
-                    t = t
-            else:
-                assert t_schedule == "linear", "Only linear schedule is supported for now"
-                time_segments = [0.0] + args.time_segments + [1.0]
-                t = time_segments[scale_selector] + t * (time_segments[scale_selector + 1] - time_segments[scale_selector])
-            t = t.view(-1, 1, 1, 1)
-            u, x_t, loss_scales = generate_xt_and_u(args.time_segments, args.time_seg_small, z_1_data, t, scale_selector, 
-                                                    num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
+            scale_selector = torch.randint_like(t, high=args.num_levels, device=device).long()
+            t = shift_t_according_to_scale(t, scale_selector, args).view(-1, 1, 1, 1)
+            u_all, x_t_all, loss_scales, pad_masks = generate_xt_and_u_joint_ours(args.time_segments, args.time_seg_small, z_1_data, t, scale_selector, 
+                                                               num_levels=args.num_levels, args=args, use_bilinear_up=args.bilinear_up)
+            pad_masks = [one_mask.to(device) for one_mask in pad_masks]
             # estimate velocity
-            v = training_model(t.squeeze(), x_t, y)
+            v = training_model(t.squeeze(), x_t_all, y, pad_masks)
             report_dict, loss = {}, 0
-            if scale_selector < args.num_levels - 1:
-                for i in range(len(v)):
-                    cur_loss = F.mse_loss(v[i], u[i]) * loss_scales[i]
-                    report_dict[f"loss_scale_{i}"] = cur_loss.item()
-                    loss += cur_loss
-                report_dict["epoch"] = epoch
-                report_dict["loss"] = loss.item()
-            else:
-                loss = F.mse_loss(v, u)
-                report_dict = {"loss": loss.item(), "epoch": epoch}
-            train_epoch_loss += loss.item()
+            for i in range(len(v)):
+                cur_loss = (v[i] - u_all[i])**2
+                cur_loss = cur_loss.mean(dim=(1, 2, 3)) * loss_scales[i]
+                cur_loss = cur_loss.mean()
+                report_dict[f"loss_scale_{i}"] = cur_loss.item()
+                loss += cur_loss
+            report_dict["epoch"] = epoch
+            report_dict["loss"] = loss.item()
+            train_epoch_loss += loss.item() * len(x)
             loss.backward()
             grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=1.0)
             report_dict["grad_norm"] = grad_norm_tensor.item()
@@ -403,7 +361,7 @@ if __name__ == "__main__":
     parser.add_argument("--time_seg_small", type=float, default=0.9, help="two level segments, deprecating")
     parser.add_argument("--time_segments", type=float, nargs='+', default=[0.33, 0.67], help="List of time segments for different levels")
     parser.add_argument("--num_levels", type=int, default=3, help="num levels (scales)")
-    parser.add_argument("--scale_selector", type=int, default=0, help="select one scale here")
+    # parser.add_argument("--scale_selector", type=int, default=0, help="select one scale here")
     parser.add_argument("--num_in_channels", type=int, default=3, help="in channel image")
     parser.add_argument("--num_out_channels", type=int, default=3, help="out channel image")
     parser.add_argument("--nf", type=int, default=256, help="channel of model")
@@ -461,6 +419,7 @@ if __name__ == "__main__":
     parser.add_argument("--overfit_exp", action="store_true", default=False)
     parser.add_argument("--bilinear_up", action="store_true", default=False)
     parser.add_argument("--zelin_dev", action="store_true", default=False)
+    parser.add_argument("--cosmos", action="store_true", default=False)
 
     # training
     parser.add_argument("--run_id", type=str, default="")

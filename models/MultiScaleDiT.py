@@ -149,7 +149,7 @@ class MultiScaleDiTBlock(nn.Module):
         casual_mask = torch.where(d <= dT, 0., -torch.inf).reshape(1, 1, self.T_sum, self.T_sum)
         self.register_buffer('casual_mask', casual_mask.contiguous())
 
-    def forward(self, x, c):
+    def forward(self, x, c, pad_mask_list=None):
         if self.use_mot:
             modulated_x = []
             gate_msas, shift_mlps, scale_mlps, gate_mlps = [], [], [], []
@@ -162,9 +162,14 @@ class MultiScaleDiTBlock(nn.Module):
                 gate_mlps.append(gate_mlp)
                 cur_x = modulate(self.norm1s[cur_real_idx](cur_x), shift_msa, scale_msa)
                 modulated_x.append(cur_x)
+            
             if self.use_mask:
                 T_sum = torch.cat(modulated_x, dim=1).shape[1]
-                attn_mask = self.casual_mask[:, :, -T_sum:, -T_sum:]  # not very correct, check this
+                attn_mask = self.casual_mask[:, :, -T_sum:, -T_sum:]
+                if pad_mask_list is not None:
+                    pad_mask_matrix = torch.zeros_like(attn_mask)
+                    pad_mask_matrix = pad_mask_matrix.masked_fill(pad_mask_list == 1, -torch.inf)
+                    attn_mask = attn_mask + pad_mask_matrix
             else:
                 attn_mask = None
             global_attn_x = self.attn(x=modulated_x, attn_bias=attn_mask)
@@ -174,8 +179,18 @@ class MultiScaleDiTBlock(nn.Module):
                 modulated_x_before_mlp = modulate(self.norm2s[cur_real_idx](x[idx]), shift_mlps[idx], scale_mlps[idx])
                 x[idx] = x[idx] + gate_mlps[idx].unsqueeze(1) * self.mlps[cur_real_idx](modulated_x_before_mlp)
         else:
+            if self.use_mask:
+                bs, T_sum = x.shape[0], x.shape[1]
+                attn_mask = self.casual_mask[:, :, -T_sum:, -T_sum:]
+                if pad_mask_list is not None and len(pad_mask_list) > 0:
+                    pad_mask_list = pad_mask_list[:, None, None, :].expand(bs, 1, T_sum, T_sum)
+                    pad_mask_matrix = torch.zeros_like(pad_mask_list).to(dtype=torch.float32)
+                    pad_mask_matrix = pad_mask_matrix.masked_fill(pad_mask_list == 1, -torch.inf)
+                    attn_mask = attn_mask + pad_mask_matrix
+            else:
+                attn_mask = None
             shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=1)
-            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=None)
+            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=attn_mask)
             x = x + gate_mlp.unsqueeze(1) * self.mlp(modulate(self.norm2(x), shift_mlp, scale_mlp))
         return x
 
@@ -300,7 +315,7 @@ class MultiScaleDiT(nn.Module):
         imgs = x.reshape(shape=(x.shape[0], c, h * p, h * p))
         return imgs
 
-    def forward(self, t, x_list, y):
+    def forward(self, t, x_list, y, pad_masks=None):
         """
         Forward pass of DiT.
         input x_list: a list of x of different spatial inputs
@@ -309,10 +324,12 @@ class MultiScaleDiT(nn.Module):
         y: (N,) tensor of class labels
         """
         assert type(x_list) == list or type(x_list) == tuple, "the input of MultiScaleDiT should be a list of tensors"
-        output_list = []
+        output_list, pad_masks_list = [], []
         for i, x in enumerate(x_list):
             cur_real_idx = i + self.num_levels - len(x_list)
             output_list.append(self.x_embedder[cur_real_idx](x) + self.pos_embed[cur_real_idx]) # T = H * W / patch_size ** 2
+            if pad_masks is not None:
+                pad_masks_list.append(pad_masks[i].unsqueeze(-1) * torch.ones(x.shape[0], output_list[-1].shape[1], dtype=torch.bool, device=pad_masks[i].device))
         t = self.t_embedder(t)                   # (N, D)
         y = self.y_embedder(y, self.training)    # (N, D)
         c = t + y                                # (N, D)
@@ -325,8 +342,10 @@ class MultiScaleDiT(nn.Module):
                 res_list.append(self.unpatchify(self.final_layers[i + self.num_levels - len(x)](cur_x, c)))
         else:  # this is not supported
             x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
+            if pad_masks is not None:
+                pad_masks_list = torch.cat(pad_masks_list, dim=1)
             for block in self.blocks:
-                x = block(x, c)                      # (N, T_sum, D)
+                x = block(x, c, pad_masks_list)                      # (N, T_sum, D)
             # Compute split sizes based on output_list
             split_sizes = [one_output.shape[1] for one_output in output_list]
 

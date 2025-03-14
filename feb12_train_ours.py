@@ -342,7 +342,9 @@ def train(args):
                 report_dict["epoch"] = epoch
                 report_dict["loss"] = loss.item()
             else:
-                loss = F.mse_loss(v, u)
+                loss = (u - v).pow(2).mean(dim=(1, 2, 3)).mean() * loss_scales[-1]
+                loss = loss.mean()
+                # loss = F.mse_loss(v, u)
                 report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item() * len(x)
             loss.backward()

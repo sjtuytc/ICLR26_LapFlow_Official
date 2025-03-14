@@ -82,7 +82,7 @@ def ours_test(rank, gpu, args):
         real_img_dir = args.real_img_dir
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    if args.zelin_dev:
+    if args.cosmos:
         from cosmos_tokenizer.image_lib import ImageTokenizer
         model_name = "Cosmos-0.1-Tokenizer-CI8x8"
         vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
@@ -176,7 +176,7 @@ def ours_test(rank, gpu, args):
 
         if args.image_space:
             fake_image = fake_sample
-        elif args.zelin_dev:
+        elif args.cosmos:
             fake_image = vae_decoder.decode(fake_sample[-1].to(torch.bfloat16) / args.scale_factor)
         else:
             fake_image = first_stage_model.decode(fake_sample[-1] / args.scale_factor).sample
@@ -338,7 +338,7 @@ if __name__ == "__main__":
     parser.add_argument("--perturb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
-    parser.add_argument("--zelin_dev", action="store_true", default=False)
+    parser.add_argument("--cosmos", action="store_true", default=False)
     
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")

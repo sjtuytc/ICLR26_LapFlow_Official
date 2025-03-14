@@ -21,11 +21,15 @@ LAPLACIAN_SCALING_FACTOR = 2
 
 
 def down(x, factor):
+    if len(x.shape) == 3:
+        return down(x.unsqueeze(0), factor)[0]
     x_height, x_width = x.shape[-2], x.shape[-1]
     return F.interpolate(x, size=(x_height // factor, x_width // factor), mode='bilinear')
 
 
 def up(x, use_bilinear_up=False):
+    if len(x.shape) == 3:
+        return up(x.unsqueeze(0), use_bilinear_up=use_bilinear_up)[0]
     mode = 'bilinear' if use_bilinear_up else 'nearest'
     x_height, x_width = x.shape[-2], x.shape[-1]
     return F.interpolate(x, size=(x_height * LAPLACIAN_SCALING_FACTOR, x_width * LAPLACIAN_SCALING_FACTOR), mode=mode)  # following Edify Image eq 11
