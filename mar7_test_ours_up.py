@@ -27,6 +27,7 @@ from tqdm import tqdm
 from sampler.ours_sample import ours_sample_diagnose, down
 from PIL import Image
 import lmdb
+import glob
 import torchvision.transforms as transforms
 import io
 from datasets_prep.lmdb_datasets import LMDBDataset
@@ -71,89 +72,6 @@ def sample_from_model_with_fixed_step_solver(model, x, model_kwargs, generator, 
     return sample
 
 
-
-def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):
-    if args.method in ADAPTIVE_SOLVER:
-        options = {"dtype": torch.float64}
-    else:
-        options = {"step_size": args.step_size, "perturb": args.perturb}
-    if args.compute_nfe:  # not implemented error
-        # model.count_nfe = True
-        models = NFECount(models).to(noise_gaussian_scale_0.device)  # count wrapper
-
-    def get_denoiser_from_model(one_model):
-        def denoiser(t, x_0):
-            if args.cfg_scale > 1.0:
-                return one_model.forward_with_cfg(t, x_0, **model_kwargs)
-            else:
-                return one_model(t, x_0, **model_kwargs)
-        return denoiser, one_model.parameters()
-    
-    partial_odeint = partial(odeint, method=args.method, options=options, atol=args.atol, rtol=args.rtol,
-                            adjoint_method=args.method, adjoint_atol=args.atol, adjoint_rtol=args.rtol, )
-    return_images = []
-    if args.num_levels == 2:
-        if scale_selector == 1:
-            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[-1])
-            # generating the smallest_scale
-            current_t = torch.tensor([0.0, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            if use_lfm:
-                noise_gaussian_scale_1 = torch.randn_like(noise_gaussian_scale_0)
-            else:
-                noise_gaussian_scale_1 = down(noise_gaussian_scale_0, 2)
-            denoised_scale_1 = partial_odeint(model_stage_1, noise_gaussian_scale_1, current_t, adjoint_params=model_stage_1_parameters)
-            denoised_scale_0_final = denoised_scale_1[-1]
-            return_images.append(denoised_scale_0_final)
-        else:
-            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1])
-            model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0])
-            noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2)
-            # generating the lowest scale
-            current_t = torch.tensor([0.0, args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_scale_1 = partial_odeint(model_stage_1, noise_laplacians[1], current_t, adjoint_params=model_stage_1_parameters)  # eq 10
-            assert len(denoised_scale_1) == 3, "should have 3 outputs"
-            return_images.append(up(denoised_scale_1[-1]))
-            # generating the largest scale
-            # noised_image_scale_0 = up(denoised_scale_1[1]) + (1 - args.time_seg_small)*(noise_gaussian_scale_0 - up(noise_gaussian_scale_1))  # eq 13
-            current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0]*(1 - args.time_seg_small), denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
-            final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
-            # recover from laplacian
-            denoised_scale_0_final = final_scale_0 + up(final_scale_1)
-            return_images.append(denoised_scale_0_final)
-    else:
-        # prepare models
-        model_stage_2, model_stage_2_parameters = get_denoiser_from_model(scale=2)
-        model_stage_1, model_stage_1_parameters = get_denoiser_from_model(scale=1)
-        model_stage_0, model_stage_0_parameters = get_denoiser_from_model(scale=0)
-        # generating the lowest scale
-        current_t = torch.tensor([0.0, TIME_SEG_SMALL, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-        noise_gaussian_scale_2 = down(noise_gaussian_scale_0, 4)
-        denoised_scale_2 = partial_odeint(model_stage_2, noise_gaussian_scale_2, current_t, adjoint_params=model_stage_2_parameters)  # eq 10
-        assert len(denoised_scale_2) == 3, "should have 3 outputs"
-        noise_gaussian_scale_2_t_small, noise_gaussian_scale_2_final = denoised_scale_2[1], denoised_scale_2[-1]
-        noise_gaussian_scale_2_final_full_scale = up(up(noise_gaussian_scale_2_final))
-        return_images.append(noise_gaussian_scale_2_final_full_scale)  # this should be clean lowest scale images
-        # generating the middle scale
-        noised_image_scale_1 = up(noise_gaussian_scale_2_t_small) + (1 - TIME_SEG_SMALL)*(down(noise_gaussian_scale_0, 2) - up(down(noise_gaussian_scale_0, 4)))  # eq 11
-        current_t = torch.tensor([TIME_SEG_SMALL, TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-        denoised_scale_1 = partial_odeint(model_stage_1, noised_image_scale_1, current_t, adjoint_params=model_stage_1_parameters)  # eq 12
-        assert len(denoised_scale_1) == 3, "should have 3 outputs"
-        noise_gaussian_scale_1_t_large, noise_gaussian_scale_1_final = denoised_scale_1[1], denoised_scale_1[-1]
-        noise_gaussian_scale_1_final_full_scale = up(noise_gaussian_scale_1_final)
-        return_images.append(noise_gaussian_scale_1_final_full_scale)
-        noised_image_scale_0 = up(noise_gaussian_scale_1_t_large) + (1 - TIME_SEG_LARGE)*(noise_gaussian_scale_0 - up(down(noise_gaussian_scale_0, 2)))  # eq 13
-        current_t = torch.tensor([TIME_SEG_LARGE, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-        denoised_scale_0_final = partial_odeint(model_stage_0, noised_image_scale_0, current_t, adjoint_params=model_stage_0_parameters)[-1]  # eq 14
-        return_images.append(denoised_scale_0_final)
-    if args.compute_nfe:
-        return torch.cat(return_images), models.nfe
-    if largest_only:
-        return denoised_scale_0_final
-    else:
-        return torch.cat(return_images)
-        
-
 def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
     from diffusers.models import AutoencoderKL
     # torch.backends.cuda.matmul.allow_tf32 = True
@@ -170,7 +88,27 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
         if args.image_size == 256:
-            real_img_dir = "pytorch_fid/celebahq_stat.npy"
+            if args.fid_only:
+                data_dir = "data/celeba-lmdb"
+                real_img_dir = "data/celeba_256"
+                if not os.path.exists(real_img_dir):
+                    os.makedirs(real_img_dir, exist_ok=True)
+                    dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=None)
+                    global_idx = 0
+                    while global_idx < 50000:
+                        for idx, one_d in enumerate(dataset):
+                            if idx >= len(dataset) - 1:
+                                break
+                            img = one_d[0]
+                            img.save(os.path.join(real_img_dir, f"{global_idx}.jpg"))
+                            global_idx += 1
+                    # for idx, one_d in enumerate(dataset):
+                    #     if idx >= len(dataset):
+                    #         break
+                    #     img = one_d[0]
+                    #     img.save(os.path.join(real_img_dir, f"{idx}.jpg"))
+            else:
+                real_img_dir = "pytorch_fid/celebahq_stat.npy"
         else:
             assert args.image_size == 128, "Only support 128x128 CelebA"
             data_dir = "data/celeba-lmdb"
@@ -200,31 +138,31 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         real_img_dir = args.real_img_dir
     dtype = torch.float32
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    vae_type = 'cosmos'
-    if vae_type == 'cosmos':
-        from cosmos_tokenizer.image_lib import ImageTokenizer
-        model_name = "Cosmos-0.1-Tokenizer-CI8x8"
-        vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
-        vae_decoder = ImageTokenizer(checkpoint_dec=f'saved_info/{model_name}/decoder.jit').to(device)
-    else:
-        # start play with FlexVAR-VAE
-        flex_vae_path = "saved_info/FlexVAE.pth"
-        vae_local = VQ_models['VQ-16'](codebook_size=8912, codebook_embed_dim=32)
-        vae_local.eval()
-        [p.requires_grad_(False) for p in vae_local.parameters()]
-        vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
-        vae_local = vae_local.to(device)
+    # vae_type = 'cosmos'
+    # if vae_type == 'cosmos':
+    #     from cosmos_tokenizer.image_lib import ImageTokenizer
+    #     model_name = "Cosmos-0.1-Tokenizer-CI8x8"
+    #     vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
+    #     vae_decoder = ImageTokenizer(checkpoint_dec=f'saved_info/{model_name}/decoder.jit').to(device)
+    # else:
+    #     # start play with FlexVAR-VAE
+    #     flex_vae_path = "saved_info/FlexVAE.pth"
+    #     vae_local = VQ_models['VQ-16'](codebook_size=8912, codebook_embed_dim=32)
+    #     vae_local.eval()
+    #     [p.requires_grad_(False) for p in vae_local.parameters()]
+    #     vae_local.load_state_dict(torch.load(flex_vae_path, map_location='cpu')['model'], strict=True)
+    #     vae_local = vae_local.to(device)
 
     # imagenet start
-    imagenet_transform = transforms.Compose(
-        [
-            transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, 256)),
-            transforms.RandomHorizontalFlip(),
-            transforms.ToTensor(),
-            # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-        ]
-    )
-    dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
+    # imagenet_transform = transforms.Compose(
+    #     [
+    #         transforms.Lambda(lambda pil_image: center_crop_arr(pil_image, 256)),
+    #         transforms.RandomHorizontalFlip(),
+    #         transforms.ToTensor(),
+    #         # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+    #     ]
+    # )
+    # dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
     # imagenet end
     # # celeba start
     # train_transform = transforms.Compose(
@@ -238,28 +176,28 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
     # data_dir = "data/celeba-lmdb"
     # dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
     # # celeba ends
-    indices = random.sample(range(len(dataset)), args.batch_size)
-    batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
-    torchvision.utils.save_image(batch, "original_image.png")
-    if vae_type == 'cosmos':
-        (latent, ) = vae_encoder.encode(batch)
-        z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
-        decoded_image = vae_decoder.decode(z_1_data.to(torch.bfloat16) / args.scale_factor)
-        torchvision.utils.save_image(decoded_image, "full_decode.png")
-        decoded_image = vae_decoder.decode(down(z_1_data, 2).to(torch.bfloat16) / args.scale_factor)
-        torchvision.utils.save_image(decoded_image, "test_down_decode.png")
-    else:
-        cont_encode = vae_local.encode_conti(batch)
-        quant, _, _ = vae_local.quantize(down(cont_encode, 2))
-        decoded_image = vae_local.decode(quant)
-        decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
-        torchvision.utils.save_image(decoded_image, "test_down_decode.png")
-        quant, _, _ = vae_local.encode(batch)
-        decoded_image = vae_local.decode(quant)
-        decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
-        torchvision.utils.save_image(decoded_image, "full_decode.png")
-        vae_embedding = F.normalize(vae_local.quantize.embedding.weight, p=2, dim=-1)
-    if not test_dataset_fid:
+    # indices = random.sample(range(len(dataset)), args.batch_size)
+    # batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
+    # torchvision.utils.save_image(batch, "original_image.png")
+    # if vae_type == 'cosmos':
+    #     (latent, ) = vae_encoder.encode(batch)
+    #     z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
+    #     decoded_image = vae_decoder.decode(z_1_data.to(torch.bfloat16) / args.scale_factor)
+    #     torchvision.utils.save_image(decoded_image, "full_decode.png")
+    #     decoded_image = vae_decoder.decode(down(z_1_data, 2).to(torch.bfloat16) / args.scale_factor)
+    #     torchvision.utils.save_image(decoded_image, "test_down_decode.png")
+    # else:
+    #     cont_encode = vae_local.encode_conti(batch)
+    #     quant, _, _ = vae_local.quantize(down(cont_encode, 2))
+    #     decoded_image = vae_local.decode(quant)
+    #     decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
+    #     torchvision.utils.save_image(decoded_image, "test_down_decode.png")
+    #     quant, _, _ = vae_local.encode(batch)
+    #     decoded_image = vae_local.decode(quant)
+    #     decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
+    #     torchvision.utils.save_image(decoded_image, "full_decode.png")
+    #     vae_embedding = F.normalize(vae_local.quantize.embedding.weight, p=2, dim=-1)
+    if not test_dataset_fid and not args.fid_only:
         first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
         parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
 
@@ -317,6 +255,11 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         save_dir += "_dataset_fid"
     if args.method in FIXER_SOLVER:
         save_dir += "_s{}".format(args.num_steps)
+
+    if args.fid_only:
+        # save_dir = "./generated_samples/celeba_256/expTuneMar11GVP_epbest_mdopri5_fid11"  # provide save_dir here
+        save_dir = "./generated_samples/celeba_256/expTuneMar11GVP_epbest_mdopri5_500_png"  # provide save_dir here
+        # real_img_dir = "./generated_samples/celeba_256/expTuneMar11GVP_epbest_mdopri5_500"  # provide save_dir here
 
     if rank == 0 and not os.path.exists(save_dir):
         os.makedirs(save_dir)
@@ -404,23 +347,24 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         pbar = range(iters_needed)
         pbar = tqdm(pbar) if rank == 0 else pbar
         total = 0
-        for i in pbar:
-            with torch.no_grad():
-                if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
-                    fake_image = run_sampling(args.batch_size, generator)
-                    fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
-                    for j, x in enumerate(fake_image):
-                        index = j * args.world_size + rank + total
-                        torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
-                if rank == 0:
-                    print("generating batch ", i)
-                total += global_batch_size
+        if not args.fid_only: # don't generate
+            for i in pbar:
+                with torch.no_grad():
+                    if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
+                        fake_image = run_sampling(args.batch_size, generator)
+                        fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
+                        for j, x in enumerate(fake_image):
+                            index = j * args.world_size + rank + total
+                            torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
+                    if rank == 0:
+                        print("generating batch ", i)
+                    total += global_batch_size
 
         # make sure all processes have finished
         dist.barrier()
         if rank == 0:
             paths = [save_dir, real_img_dir]
-            kwargs = {"batch_size": 200, "device": device, "dims": 2048}
+            kwargs = {"batch_size": 300, "device": device, "dims": 2048}
             print("Calculating FID ...")
             fid = calculate_fid_given_paths(paths=paths, **kwargs)
             print("FID = {}".format(fid))
@@ -544,6 +488,7 @@ if __name__ == "__main__":
     parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
     parser.add_argument("--perturb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
+    parser.add_argument("--fid_only", action="store_true", default=False)
 
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")

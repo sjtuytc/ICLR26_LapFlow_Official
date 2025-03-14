@@ -181,7 +181,7 @@ def ours_test(rank, gpu, args):
         if args.image_space:
             fake_image = fake_sample
         elif args.cosmos:
-            fake_image = vae_decoder.decode(fake_sample.to(torch.bfloat16) / args.scale_factor)
+            fake_image = vae_decoder.decode(fake_sample[-1].to(torch.bfloat16) / args.scale_factor)
         else:
             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         return fake_image
