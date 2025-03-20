@@ -47,7 +47,7 @@ limitations under the License.
 import os
 import pathlib
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser
-
+from torch import Tensor
 import numpy as np
 import torch
 
@@ -137,7 +137,6 @@ def get_activations(files, model, batch_size=50, dims=2048, device="cpu", resize
         batch_size = len(files)
 
     if resize > 0:
-        print("Resized to ({}, {})".format(resize, resize))
         dataset = ImagePathDataset(files, transforms=TF.Compose([TF.Resize(size=(resize, resize)), TF.ToTensor()]))
     else:
         dataset = ImagePathDataset(files, transforms=TF.ToTensor())
@@ -265,7 +264,7 @@ def compute_statistics_of_path(path, model, batch_size, dims, device, resize=0):
     return m, s
 
 
-def calculate_fid_given_paths(paths, batch_size, device, dims, resize=0):
+def calculate_fid_given_paths(paths, batch_size, device, dims, resize=64):
     """Calculates the FID of two paths"""
     for p in paths:
         if not os.path.exists(p):
@@ -279,9 +278,16 @@ def calculate_fid_given_paths(paths, batch_size, device, dims, resize=0):
     m2, s2 = compute_statistics_of_path(paths[1], model, batch_size, dims, device, resize)
     print("Finishing computing statistics of two paths ...")
     del model
-    fid_value = calculate_frechet_distance(m1, s1, m2, s2)
+    # fid_value = calculate_frechet_distance(m1, s1, m2, s2)
+    fid_value = frechet_distance_torch(torch.from_numpy(m1), torch.from_numpy(s1), torch.from_numpy(m2), torch.from_numpy(s2)).item()
     return fid_value
 
+
+def frechet_distance_torch(mu_x: Tensor, sigma_x: Tensor, mu_y: Tensor, sigma_y: Tensor) -> Tensor:
+    a = (mu_x - mu_y).square().sum(dim=-1)
+    b = sigma_x.trace() + sigma_y.trace()
+    c = torch.linalg.eigvals(sigma_x @ sigma_y).sqrt().real.sum(dim=-1)
+    return a + b - 2 * c
 
 def main():
     args = parser.parse_args()

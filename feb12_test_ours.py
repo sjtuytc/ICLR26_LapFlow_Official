@@ -8,7 +8,7 @@
 import argparse
 import math
 import os
-
+import cv2
 import numpy as np
 import torch
 import torch.distributed as dist
@@ -52,7 +52,21 @@ def ours_test(rank, gpu, args):
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
         if args.image_size == 256:
-            real_img_dir = "pytorch_fid/celebahq_stat.npy"
+            # real_img_dir = "pytorch_fid/celebahq_stat.npy"
+            data_dir = "data/celeba-lmdb"
+            real_img_dir = "data/celeba_256"
+            if not os.path.exists(real_img_dir):
+                print("Generating GT 256x256")
+                os.makedirs(real_img_dir, exist_ok=True)
+                dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=None)
+                global_idx = 0
+                while global_idx < 50000:
+                    for idx, one_d in enumerate(dataset):
+                        if idx >= len(dataset) - 1:
+                            break
+                        img = one_d[0]
+                        img.save(os.path.join(real_img_dir, f"{global_idx}.jpg"))
+                        global_idx += 1
         else:
             assert args.image_size == 128, "Only support 128x128 CelebA"
             data_dir = "data/celeba-lmdb"
