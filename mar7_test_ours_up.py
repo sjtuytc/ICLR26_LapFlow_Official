@@ -35,6 +35,7 @@ from datasets_prep import ImageNet, ImageFolder
 from datasets_prep.data_transforms import center_crop_arr
 from models import VQ_models
 import torch.nn.functional as F
+from torchmetrics.image.fid import FrechetInceptionDistance
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
@@ -331,10 +332,11 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
                 fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         else:
             fake_image = batch
-        return fake_image
+        return fake_image, batch
 
     if args.compute_fid:
         print("Compute fid")
+        fid_metrics = FrechetInceptionDistance(feature=2048, normalize=True).to(device)
         # Figure out how many samples we need to generate on each GPU and how many iterations we need to run:
         n = args.batch_size
         global_batch_size = n * args.world_size
@@ -351,8 +353,11 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
             for i in pbar:
                 with torch.no_grad():
                     if not os.path.exists("{}/{}.jpg".format(save_dir, rank + total)):
-                        fake_image = run_sampling(args.batch_size, generator)
+                        fake_image, real_image = run_sampling(args.batch_size, generator)
                         fake_image = torch.clamp(to_range_0_1(fake_image), 0, 1)
+                        real_image = torch.clamp(to_range_0_1(real_image), 0, 1)
+                        fid_metrics.update(fake_image, real=False)
+                        fid_metrics.update(real_image, real=True)
                         for j, x in enumerate(fake_image):
                             index = j * args.world_size + rank + total
                             torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
@@ -363,6 +368,8 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
         # make sure all processes have finished
         dist.barrier()
         if rank == 0:
+            fid_value = fid_metrics.compute().item()
+            print("FID value via fid_metrics:", fid_value)
             paths = [save_dir, real_img_dir]
             kwargs = {"batch_size": 300, "device": device, "dims": 2048}
             print("Calculating FID ...")
