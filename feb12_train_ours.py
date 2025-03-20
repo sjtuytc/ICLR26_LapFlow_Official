@@ -348,8 +348,9 @@ def train(args):
                 report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item() * len(x)
             loss.backward()
-            grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=1.0)
-            report_dict["grad_norm"] = grad_norm_tensor.item()
+            if not args.no_grad_norm:
+                grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=1.0)
+                report_dict["grad_norm"] = grad_norm_tensor.item()
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             if args.use_ema:
@@ -498,6 +499,7 @@ if __name__ == "__main__":
     parser.add_argument("--ema_decay", type=float, default=0.9, help="decay rate for EMA")
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
+    parser.add_argument("--no_grad_norm", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
     parser.add_argument(
