@@ -342,8 +342,9 @@ def train(args):
                 report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item() * len(x)
             loss.backward()
-            grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=1.0)
-            report_dict["grad_norm"] = grad_norm_tensor.item()
+            if not args.no_grad_norm:
+                grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=args.grad_clip_norm)
+                report_dict["grad_norm"] = grad_norm_tensor.item()
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             if args.use_ema:
@@ -400,6 +401,7 @@ if __name__ == "__main__":
         help="downsample rate of input image by the autoencoder",
     )
     parser.add_argument("--scale_factor", type=float, default=0.18215, help="magical number for scaling latents")
+    parser.add_argument("--grad_clip_norm", type=float, default=1.0, help="grad clip max norm")
     parser.add_argument("--time_seg_small", type=float, default=0.9, help="two level segments, deprecating")
     parser.add_argument("--time_segments", type=float, nargs='+', default=[0.33, 0.67], help="List of time segments for different levels")
     parser.add_argument("--num_levels", type=int, default=3, help="num levels (scales)")
@@ -490,6 +492,7 @@ if __name__ == "__main__":
     parser.add_argument("--ema_decay", type=float, default=0.9, help="decay rate for EMA")
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
+    parser.add_argument("--no_grad_norm", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
     parser.add_argument("--use_gvp", action="store_true", default=False)

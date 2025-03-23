@@ -223,8 +223,6 @@ def ours_test(rank, gpu, args):
                     for j, x in enumerate(fake_image):
                         index = j * args.world_size + rank + total
                         torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
-                if rank == 0:
-                    print("generating batch ", i)
                 total += global_batch_size
 
         # make sure all processes have finished
