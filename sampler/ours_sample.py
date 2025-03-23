@@ -20,7 +20,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             else:
                 z_0_noise = down(z_0_noise, 2)
                 data_term = z_1_all_scales[1]  # eq 3.1
-            if args.zelin_dev:
+            if args.use_gvp:
                 alpha_t = torch.cos((1 - t) * np.pi / 2)
                 d_alpha_t = np.pi / 2 * torch.sin((1 - t) * np.pi / 2)
                 sigma_t = torch.sin((1-t) * np.pi / 2)
@@ -35,11 +35,25 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 loss_scales = [1.0]
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
-            x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + (1 - t) * noise_laplacian[0]  # eq 3.3
-            x_t_1 = t * z_1_all_scales[1] + (1 - t) * noise_laplacian[1]
+            if args.use_gvp:
+                alpha_t_0 = torch.cos((1 - t) / (1 - time_seg_small) * np.pi / 2)
+                d_alpha_t_0 = np.pi / 2 * torch.sin((1 - t) / (1 - time_seg_small) * np.pi / 2) / (1 - time_seg_small)
+                sigma_t_0 = torch.sin((1-t) * np.pi / 2)
+                d_sigma_t_0 = - np.pi / 2 * torch.cos((1-t) * np.pi / 2)
+                x_t_0 = alpha_t_0 * z_1_all_scales[0] + sigma_t_0 * noise_laplacian[0]
+                u_0 = d_alpha_t_0 * z_1_all_scales[0] + d_sigma_t_0 * noise_laplacian[0]
+                alpha_t_1 = torch.cos((1 - t) * np.pi / 2)
+                d_alpha_t_1 = np.pi / 2 * torch.sin((1 - t) * np.pi / 2)
+                sigma_t_1 = torch.sin((1-t) * np.pi / 2)
+                d_sigma_t_1 = - np.pi / 2 * torch.cos((1-t) * np.pi / 2)
+                x_t_1 = alpha_t_1 * z_1_all_scales[1] + sigma_t_1 * noise_laplacian[1]
+                u_1 = d_alpha_t_1 * z_1_all_scales[1] + d_sigma_t_1 * noise_laplacian[1]
+            else:
+                x_t_0 = (t - time_seg_small) / (1 - time_seg_small) * z_1_all_scales[0] + (1 - t) * noise_laplacian[0]  # eq 3.3
+                x_t_1 = t * z_1_all_scales[1] + (1 - t) * noise_laplacian[1]
+                u_0 = 1 / (1 - time_seg_small) * z_1_all_scales[0] - noise_laplacian[0]  # eq 3.4
+                u_1 = z_1_all_scales[1] - noise_laplacian[1]
             x_t = tuple([x_t_0, x_t_1])
-            u_0 = 1 / (1 - time_seg_small) * z_1_all_scales[0] - noise_laplacian[0]  # eq 3.4
-            u_1 = z_1_all_scales[1] - noise_laplacian[1]
             u = [u_0, u_1]
             loss_scales = [0.5 * (1 - time_seg_small), 0.5] # implement loss balance factors here
     else:
@@ -101,12 +115,13 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
             assert len(denoised_scale_1) == 3, "should have 3 outputs"
             return_images.append(denoised_scale_1[-1])
             # generating the largest scale
-            # noised_image_scale_0 = up(denoised_scale_1[1]) + (1 - args.time_seg_small)*(noise_gaussian_scale_0 - up(noise_gaussian_scale_1))  # eq 13
             current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0]*(1 - args.time_seg_small), denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
+            sigma_t_seg = 1 - args.time_seg_small if not args.use_gvp else np.sin((1 - args.time_seg_small) * np.pi / 2)
+            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0] * sigma_t_seg, denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
             final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
             # recover from laplacian
             denoised_scale_0_final = final_scale_0 + up(final_scale_1)
+            return_images[0] = final_scale_0 + up(return_images[0])
             return_images.append(denoised_scale_0_final)
     else: # not implemented yet
         # prepare models

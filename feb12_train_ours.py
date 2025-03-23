@@ -83,8 +83,6 @@ def train(args):
         pin_memory=True,
         drop_last=True,
     )
-    if args.zelin_dev:
-        args.exp = 'Tune' + args.exp
     exp = args.exp + f"_scale_{args.scale_selector}"
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
@@ -223,7 +221,7 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         torch.manual_seed(0)
-                        sample_num = 8
+                        sample_num = min([z_1_data.shape[0], 8])
                         rand = torch.randn_like(z_1_data)[:sample_num]
                         if y is not None:
                             if sample_num > args.num_classes: # used in Celeb
@@ -319,10 +317,6 @@ def train(args):
                     else:
                         assert NotImplementedError("Not supported schedulers")
                 else: # small res trained throughout the [0, 1]
-                    # if args.zelin_dev :
-                    #     epsilon = 1e-3
-                    #     t = t * (1 - epsilon)
-                    # else:
                     t = t
             else:
                 assert t_schedule == "linear", "Only linear schedule is supported for now"
@@ -460,13 +454,11 @@ if __name__ == "__main__":
     parser.add_argument("--num_heads", type=int, default=4, help="number of head")
     parser.add_argument("--num_head_upsample", type=int, default=-1, help="number of head upsample")
     parser.add_argument("--num_head_channels", type=int, default=-1, help="number of head channels")
-
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
 
     # debugging
     parser.add_argument("--overfit_exp", action="store_true", default=False)
     parser.add_argument("--bilinear_up", action="store_true", default=False)
-    parser.add_argument("--zelin_dev", action="store_true", default=False)
     parser.add_argument("--cosmos", action="store_true", default=False)
 
     # training
@@ -500,6 +492,7 @@ if __name__ == "__main__":
     parser.add_argument("--close_wandb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
+    parser.add_argument("--use_gvp", action="store_true", default=False)
     parser.add_argument(
         "--save_content_every",
         type=int,
