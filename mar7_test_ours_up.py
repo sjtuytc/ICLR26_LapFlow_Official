@@ -24,7 +24,7 @@ from sampler.random_util import get_generator
 from torch import nn
 from torch.multiprocessing import Process
 from tqdm import tqdm
-from sampler.ours_sample import ours_sample_diagnose, down
+from sampler.ours_sample import ours_sample_diagnose, down, up
 from PIL import Image
 import lmdb
 import glob
@@ -165,21 +165,21 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
     # )
     # dataset = ImageFolder("./data/imagenet-10/train", transform=imagenet_transform)
     # imagenet end
-    # # celeba start
-    # train_transform = transforms.Compose(
-    #         [
-    #             transforms.Resize(args.image_size),
-    #             transforms.RandomHorizontalFlip(),
-    #             transforms.ToTensor(),
-    #             # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-    #         ]
-    #     )
-    # data_dir = "data/celeba-lmdb"
-    # dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
-    # # celeba ends
-    # indices = random.sample(range(len(dataset)), args.batch_size)
-    # batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
-    # torchvision.utils.save_image(batch, "original_image.png")
+    # celeba start
+    train_transform = transforms.Compose(
+            [
+                transforms.Resize(args.image_size),
+                transforms.RandomHorizontalFlip(),
+                transforms.ToTensor(),
+                # transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+            ]
+        )
+    data_dir = "data/celeba-lmdb"
+    dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=train_transform)  # for validation train=False
+    # celeba ends
+    indices = random.sample(range(len(dataset)), args.batch_size)
+    batch = torch.stack([dataset[i][0].to(device, dtype=dtype) for i in indices])
+    torchvision.utils.save_image(batch, "original_image.png")
     # if vae_type == 'cosmos':
     #     (latent, ) = vae_encoder.encode(batch)
     #     z_1_data = latent.mul_(args.scale_factor).to(device, dtype=dtype)
@@ -198,6 +198,12 @@ def ours_test(rank, gpu, args, use_lfm_pretrained=True, test_dataset_fid=False):
     #     decoded_image = torch.clamp(to_range_0_1(decoded_image), 0, 1)
     #     torchvision.utils.save_image(decoded_image, "full_decode.png")
     #     vae_embedding = F.normalize(vae_local.quantize.embedding.weight, p=2, dim=-1)
+    
+    # first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
+    # z_1_data = first_stage_model.encode(up(batch)).latent_dist.sample().mul_(args.scale_factor)
+    # fake_image = first_stage_model.decode(down(z_1_data, 2) / args.scale_factor).sample
+    # torchvision.utils.save_image(fake_image, "vae_encode_decode.png")
+    
     if not test_dataset_fid and not args.fid_only:
         first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
         parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
