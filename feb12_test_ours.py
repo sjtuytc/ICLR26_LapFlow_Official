@@ -34,6 +34,17 @@ ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
 
 
+def safe_load_model(model, model_ckpt):
+    for key in list(model_ckpt.keys()):
+        if key.startswith("module."):
+            model_ckpt[key[7:]] = model_ckpt.pop(key)
+    model.load_state_dict(model_ckpt, strict=True)
+    model.eval()
+    for param in model.parameters():
+        param.requires_grad = False
+    return model
+    
+    
 def ours_test(rank, gpu, args):
     from diffusers.models import AutoencoderKL
 
@@ -46,8 +57,6 @@ def ours_test(rank, gpu, args):
     torch.cuda.manual_seed_all(seed)
 
     device = torch.device("cuda:{}".format(gpu))
-    if args.zelin_dev:
-        args.exp = 'Tune' + args.exp
     if args.dataset == "cifar10":
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
@@ -114,33 +123,39 @@ def ours_test(rank, gpu, args):
     if args.use_lfm:
         testing_model = single_scale_create_network(args).to(device, dtype=dtype)
         model_exp_path = os.path.join(parent_dir, args.exp + "_scale_1")
+        if args.epoch_id != "best" and int(args.epoch_id) < 0:
+            print("Loading content model...")
+            model_ckpt = torch.load(
+            os.path.join(model_exp_path, f"content.pth"),
+                map_location=device,
+            )['model_dict']
+        else:
+            model_path = os.path.join(model_exp_path, f"model_{args.epoch_id}.pth")
+            print("Loading model from", model_path)
+            model_ckpt = torch.load(
+                model_path,
+                map_location=device,
+            )['model_dict']   # use this to load pretrained official released ckpt
+        print("Finish loading model")
+        # loading weights from ddp in single gpu             
+        for key in list(model_ckpt.keys()):
+            if key.startswith("module."):
+                model_ckpt[key[7:]] = model_ckpt.pop(key)
+        testing_model.load_state_dict(model_ckpt, strict=True)
+        testing_model.eval()
+        for param in testing_model.parameters():
+            param.requires_grad = False
     else:
+        args.image_size = args.image_size // 2
+        model_scale_1 = single_scale_create_network(args).to(device, dtype=dtype)
+        model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict'] 
+        model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
+        args.image_size = args.image_size * 2
         image_res_largest = args.image_size // args.f
-        args.input_size = [image_res_largest // 2, image_res_largest]
-        testing_model = multi_scale_create_network(args).to(device, dtype=dtype)
-        model_exp_path = os.path.join(parent_dir, args.exp)
-    if args.epoch_id != "best" and int(args.epoch_id) < 0:
-        print("Loading content model...")
-        model_ckpt = torch.load(
-           os.path.join(model_exp_path, f"content.pth"),
-            map_location=device,
-        )['model_dict']
-    else:
-        model_path = os.path.join(model_exp_path, f"model_{args.epoch_id}.pth")
-        print("Loading model from", model_path)
-        model_ckpt = torch.load(
-            model_path,
-            map_location=device,
-        )['model_dict']   # use this to load pretrained official released ckpt
-    print("Finish loading model")
-    # loading weights from ddp in single gpu             
-    for key in list(model_ckpt.keys()):
-        if key.startswith("module."):
-            model_ckpt[key[7:]] = model_ckpt.pop(key)
-    testing_model.load_state_dict(model_ckpt, strict=True)
-    testing_model.eval()
-    for param in testing_model.parameters():
-        param.requires_grad = False
+        args.input_size = [image_res_largest, image_res_largest // 2]
+        model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
+        model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
+        model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
 
     iters_needed = args.n_sample // args.batch_size
     save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
@@ -181,11 +196,13 @@ def ours_test(rank, gpu, args):
                 model_kwargs = dict(y=y)
 
         if not args.use_karras_samplers:
-            if args.zelin_dev:
+            if args.use_lfm:
                 scale = 1
+                sample_models = [testing_model]
             else:
                 scale = 0
-            fake_sample = ours_sample_from_model([testing_model], scale, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
+                sample_models = [model_scale_0, model_scale_1]
+            fake_sample = ours_sample_from_model(sample_models, scale, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 
@@ -271,7 +288,10 @@ if __name__ == "__main__":
     parser.add_argument("--compute_fid", action="store_true", default=False, help="whether or not compute FID")
     parser.add_argument("--compute_nfe", action="store_true", default=False, help="whether or not compute NFE")
     parser.add_argument("--measure_time", action="store_true", default=False, help="wheter or not measure time")
+    parser.add_argument("--use_gvp", action="store_true", default=False, help="wheter or not measure time")
     parser.add_argument("--epoch_id", type=str)
+    parser.add_argument("--model_0_path", type=str)
+    parser.add_argument("--model_1_path", type=str)
     parser.add_argument("--n_sample", type=int, default=50000, help="number of sampled images")
 
     parser.add_argument(
@@ -355,7 +375,6 @@ if __name__ == "__main__":
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
     parser.add_argument("--cosmos", action="store_true", default=False)
-    parser.add_argument("--zelin_dev", action="store_true", default=False)
     
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")
