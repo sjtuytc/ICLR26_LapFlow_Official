@@ -101,7 +101,7 @@ def generate_xt_and_u_joint_ours(time_segments, time_seg_small, z_1_data, t_list
     return u_all, x_t_all, loss_scales, pad_masks
 
 
-def ours_sample_from_joint_model(model, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):
+def ours_sample_from_joint_model(model, noise_gaussian_scale_0, model_kwargs, args, largest_only=False):
     if args.method in ADAPTIVE_SOLVER:
         options = {"dtype": torch.float64}
     else:

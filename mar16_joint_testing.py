@@ -159,7 +159,7 @@ def ours_test(rank, gpu, args):
                 model_kwargs = dict(y=y)
 
         if not args.use_karras_samplers:
-            fake_sample = ours_sample_from_joint_model(testing_model, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
+            fake_sample = ours_sample_from_joint_model(testing_model, x, model_kwargs, args, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 
@@ -197,8 +197,6 @@ def ours_test(rank, gpu, args):
                     for j, x in enumerate(fake_image):
                         index = j * args.world_size + rank + total
                         torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
-                if rank == 0:
-                    print("generating batch ", i)
                 total += global_batch_size
 
         # make sure all processes have finished
@@ -329,7 +327,6 @@ if __name__ == "__main__":
     parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
     parser.add_argument("--perturb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
-    parser.add_argument("--use_lfm", action="store_true", default=False)
     parser.add_argument("--cosmos", action="store_true", default=False)
     parser.add_argument("--zelin_dev", action="store_true", default=False)
     

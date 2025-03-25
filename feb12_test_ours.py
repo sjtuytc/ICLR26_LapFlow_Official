@@ -145,6 +145,7 @@ def ours_test(rank, gpu, args):
         testing_model.eval()
         for param in testing_model.parameters():
             param.requires_grad = False
+        save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
     else:
         args.image_size = args.image_size // 2
         model_scale_1 = single_scale_create_network(args).to(device, dtype=dtype)
@@ -156,9 +157,9 @@ def ours_test(rank, gpu, args):
         model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
         model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
         model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
-
+        save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-")}"
     iters_needed = args.n_sample // args.batch_size
-    save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+    
     
     if args.method in FIXER_SOLVER:
         save_dir += "_s{}".format(args.num_steps)
