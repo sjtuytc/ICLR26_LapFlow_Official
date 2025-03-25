@@ -35,6 +35,7 @@ from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
 import torch.distributed as dist
 from collections import OrderedDict
+import torchvision.transforms as transforms
 import os
 
 # faster training
@@ -71,7 +72,7 @@ def train(args):
     device = accelerator.device
     dtype = torch.float32
     set_seed(args.seed + accelerator.process_index)
-
+    resizer = transforms.Resize((256, 256))
     batch_size = args.batch_size
 
     dataset = get_dataset(args)
@@ -272,9 +273,9 @@ def train(args):
                                 fake_image.append(one_fake_image)
                     if not args.close_wandb:
                         wandb_tracker = accelerator.get_tracker("wandb")  # this would raise error if closed_wandb
-                        wandb_tracker.log({"samples": wandb.Image(fake_image[-1])}, step=global_step)
+                        wandb_tracker.log({"samples": wandb.Image(resizer(fake_image[-1]))}, step=global_step)
                         if len(fake_image) > 1:
-                            wandb_tracker.log({"first_stage_samples": wandb.Image(fake_image[0])}, step=global_step)
+                            wandb_tracker.log({"first_stage_samples": wandb.Image(resizer(fake_image[0]))}, step=global_step)
                     # image_save_path = os.path.join(exp_path, "image_epoch_{}.png".format(epoch))
                     # torchvision.utils.save_image(fake_image, image_save_path, normalize=True, value_range=(-1, 1))
                     # accelerator.print(f"Saved image at path {image_save_path}.")
