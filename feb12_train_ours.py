@@ -324,10 +324,10 @@ def train(args):
                 time_segments = [0.0] + args.time_segments + [1.0]
                 t = time_segments[scale_selector] + t * (time_segments[scale_selector + 1] - time_segments[scale_selector])
             t = t.view(-1, 1, 1, 1)
-            u, x_t, loss_scales = generate_xt_and_u(args.time_segments, args.time_seg_small, z_1_data, t, scale_selector, 
+            u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, z_1_data, t, scale_selector, 
                                                     num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
             # estimate velocity
-            v = training_model(t.squeeze(), x_t, y)
+            v = training_model(t.squeeze(), x_t, var_scale=var_scale, y=y)
             report_dict, loss = {}, 0
             if scale_selector < args.num_levels - 1:
                 for i in range(len(v)):
@@ -489,6 +489,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--use_flexvar_vae", action="store_true", default=False, help="use flexVAR vae")
     parser.add_argument("--use_ema", action="store_true", default=False, help="use EMA or not")
+    parser.add_argument("--variance_aware", action="store_true", default=False, help="use variance aware training")
     parser.add_argument("--use_mot", action="store_true", default=False, help="use MOT or not")
     parser.add_argument("--ema_decay", type=float, default=0.9, help="decay rate for EMA")
     parser.add_argument("--save_content", action="store_true", default=False)

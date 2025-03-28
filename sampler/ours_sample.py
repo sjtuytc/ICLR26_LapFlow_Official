@@ -33,6 +33,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 x_t = (1 - (1 - epsilon) * t) * z_0_noise + t * data_term  # eq 7
                 u = - (1-epsilon) * z_0_noise + data_term  # eq 8
                 loss_scales = [1.0]
+            var_scale = z_0_noise.var() if args.variance_aware else None
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
             if args.use_gvp:
@@ -56,7 +57,10 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             x_t = tuple([x_t_0, x_t_1])
             u = [u_0, u_1]
             loss_scales = [0.5 * (1 - time_seg_small), 0.5] # implement loss balance factors here
+            var_scale = [noise_laplacian[0].var(), noise_laplacian[1].var()] if args.variance_aware else None
     else:
+        var_scale = None
+        assert not args.variance_aware, "variance aware not implemented for 3 levels"
         if scale_selector == 2:
             z_0_noise = down(torch.randn_like(z_1_data), 4)
             mu_k_x_1_data = t * z_1_all_scales[2]  # eq 3.1
@@ -70,7 +74,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             mu_k_x_1_data = (t - TIME_SEG_SMALL) / (1 - TIME_SEG_SMALL) * z_1_all_scales[1] + t * up(z_1_all_scales[2])
             mu_k_x_1_data =  (t - TIME_SEG_LARGE) / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + up(mu_k_x_1_data)  # eq 3.3
             d_mu_k_dt = 1 / (1 - TIME_SEG_LARGE) * z_1_all_scales[0] + 1 / (1 - TIME_SEG_SMALL) * up(z_1_all_scales[1]) + up(up(z_1_all_scales[2]))
-    return u, x_t, loss_scales
+    return u, x_t, loss_scales, var_scale
 
 
 def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):
@@ -82,12 +86,12 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
         # model.count_nfe = True
         models = NFECount(models).to(noise_gaussian_scale_0.device)  # count wrapper
 
-    def get_denoiser_from_model(one_model):
+    def get_denoiser_from_model(one_model, var_scale=None):
         def denoiser(t, x_0):
             if args.cfg_scale > 1.0:
-                return one_model.forward_with_cfg(t, x_0, **model_kwargs)
+                return one_model.forward_with_cfg(t, x_0, var_scale=var_scale, **model_kwargs)
             else:
-                return one_model(t, x_0, **model_kwargs)
+                return one_model(t, x_0, var_scale=var_scale, **model_kwargs)
         return denoiser, one_model.parameters()
     
     partial_odeint = partial(odeint, method=args.method, options=options, atol=args.atol, rtol=args.rtol,
@@ -95,20 +99,21 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
     return_images = []
     if args.num_levels == 2:
         if scale_selector == 1:
-            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[-1])
             # generating the smallest_scale
             current_t = torch.tensor([0.0, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
             if use_lfm:
                 noise_gaussian_scale_1 = torch.randn_like(noise_gaussian_scale_0)
             else:
                 noise_gaussian_scale_1 = down(noise_gaussian_scale_0, 2)
+            var_scale = noise_gaussian_scale_1.var() if args.variance_aware else None
+            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[-1], var_scale=var_scale)
             denoised_scale_1 = partial_odeint(model_stage_1, noise_gaussian_scale_1, current_t, adjoint_params=model_stage_1_parameters)
             denoised_scale_0_final = denoised_scale_1[-1]
             return_images.append(denoised_scale_0_final)
         else:
-            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1])
-            model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0])
             noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2)
+            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1], var_scale=noise_laplacians[1].var() if args.variance_aware else None)
+            model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0], var_scale=[noise_laplacians[0].var(), noise_laplacians[1].var()] if args.variance_aware else None)
             # generating the lowest scale
             current_t = torch.tensor([0.0, args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
             denoised_scale_1 = partial_odeint(model_stage_1, noise_laplacians[1], current_t, adjoint_params=model_stage_1_parameters)  # eq 10

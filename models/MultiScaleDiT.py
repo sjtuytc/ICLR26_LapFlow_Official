@@ -315,7 +315,7 @@ class MultiScaleDiT(nn.Module):
         imgs = x.reshape(shape=(x.shape[0], c, h * p, h * p))
         return imgs
 
-    def forward(self, t, x_list, y, pad_masks=None):
+    def forward(self, t, x_list, var_scale=None, y=None, pad_masks=None):
         """
         Forward pass of DiT.
         input x_list: a list of x of different spatial inputs
@@ -324,6 +324,9 @@ class MultiScaleDiT(nn.Module):
         y: (N,) tensor of class labels
         """
         assert type(x_list) == list or type(x_list) == tuple, "the input of MultiScaleDiT should be a list of tensors"
+        assert var_scale is None or type(var_scale) == list
+        if var_scale is not None:
+            x_list = [one_x / one_scale for one_x, one_scale in zip(x_list, var_scale)]
         output_list, pad_masks_list = [], []
         for i, x in enumerate(x_list):
             cur_real_idx = i + self.num_levels - len(x_list)
@@ -354,12 +357,16 @@ class MultiScaleDiT(nn.Module):
 
             # Apply final_layer and unpatchify in a single loop
             res_list = [self.unpatchify(self.final_layer(res, c)) for res in res_list]
+        if var_scale is not None:
+            res_list = [one_res * one_scale for one_res, one_scale in zip(res_list, var_scale)]
         return tuple(res_list)
 
-    def forward_with_cfg(self, t, x_list, y, cfg_scale):
+    def forward_with_cfg(self, t, x_list, var_scale=None, y=None, cfg_scale=None):
         """
         Forward pass of DiT, but also batches the unconditional forward pass for classifier-free guidance.
         """
+        if var_scale is not None:
+            x_list = [one_x / one_scale for one_x, one_scale in zip(x_list, var_scale)]
         assert type(x_list) == list or type(x_list) == tuple, "the input of MultiScaleDiT should be a list of tensors"
         # https://github.com/openai/glide-text2im/blob/main/notebooks/text2im.ipynb
         combined_list = []
@@ -379,6 +386,8 @@ class MultiScaleDiT(nn.Module):
             half_eps = uncond_eps + cfg_scale * (cond_eps - uncond_eps)
             eps = torch.cat([half_eps, half_eps], dim=0)
             model_out_list[i] = torch.cat([eps, rest], dim=1)
+        if var_scale is not None:
+            model_out_list = [one_res * one_scale for one_res, one_scale in zip(model_out_list, var_scale)]
         return tuple(model_out_list)
     
     @property
