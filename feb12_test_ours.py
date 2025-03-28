@@ -60,7 +60,7 @@ def ours_test(rank, gpu, args):
     if args.dataset == "cifar10":
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
-        if args.image_size == 256:
+        if args.image_size == 256 or args.image_size == 512:
             # real_img_dir = "pytorch_fid/celebahq_stat.npy"
             data_dir = "data/celeba-lmdb"
             real_img_dir = "data/celeba_256"
@@ -157,7 +157,9 @@ def ours_test(rank, gpu, args):
         model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
         model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
         model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
-        save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-")}"
+        # save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-")}"
+        save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+
     iters_needed = args.n_sample // args.batch_size
     
     
