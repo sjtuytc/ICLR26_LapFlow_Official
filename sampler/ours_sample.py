@@ -14,6 +14,8 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
     z_1_all_scales = generate_laplacian_pyramid(z_1_data, num_levels)
     if num_levels == 2:
         z_0_noise = torch.randn_like(z_1_data)
+        if args.noise_var_factor is not None:
+            z_0_noise = z_0_noise * args.noise_var_factor
         if scale_selector == 1:
             if use_lfm:
                 data_term = z_1_data
@@ -79,6 +81,8 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
 
 
 def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model_kwargs, args, use_lfm, largest_only=False):
+    if args.noise_var_factor is not None:
+        noise_gaussian_scale_0 = noise_gaussian_scale_0 * args.noise_var_factor
     if args.method in ADAPTIVE_SOLVER:
         options = {"dtype": torch.float64}
     else:

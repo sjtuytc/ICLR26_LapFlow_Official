@@ -29,7 +29,7 @@ from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
-from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u, down
+from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u, down, up
 from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
@@ -306,6 +306,21 @@ def train(args):
                 if epoch % args.save_ckpt_every == 0:  # commented out to save memory
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
+                
+            if accelerator.is_main_process and iteration == 0:  # visualize noise processes
+                t = torch.arange(0, 1.2, 0.2).view(-1, 1, 1, 1).to(device)
+                duplicated_z1_data = z_1_data[0].repeat(len(t), 1, 1, 1)
+                u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, duplicated_z1_data, t, 0, 
+                                                num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
+                x_t = x_t[0] + up(x_t[1])
+                vis_image = first_stage_model.decode(x_t / args.scale_factor).sample
+                noise_prefix = f"noise_use_gvp_{args.use_gvp}_var_{args.noise_var_factor}"
+                torchvision.utils.save_image(vis_image, os.path.join(exp_path, noise_prefix + "_scale_0.png"), normalize=True, value_range=(-1, 1))
+                u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, duplicated_z1_data, t, 1, 
+                                num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
+                vis_image = first_stage_model.decode(x_t / args.scale_factor).sample
+                torchvision.utils.save_image(vis_image, os.path.join(exp_path, noise_prefix + "_scale_1.png"), normalize=True, value_range=(-1, 1))
+                print(f"Image saved at {os.path.join(exp_path, noise_prefix + "_scale_0.png")}")
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
@@ -314,7 +329,7 @@ def train(args):
                     if t_schedule == "linear":
                         t = args.time_seg_small + t * (1 - args.time_seg_small)
                     elif t_schedule == "log":
-                        t =  args.time_seg_small * ((1 / args.time_seg_small) ** t)
+                        t = args.time_seg_small * ((1 / args.time_seg_small) ** t)
                     else:
                         assert NotImplementedError("Not supported schedulers")
                 else: # small res trained throughout the [0, 1]
@@ -492,6 +507,7 @@ if __name__ == "__main__":
     parser.add_argument("--variance_aware", action="store_true", default=False, help="use variance aware training")
     parser.add_argument("--use_mot", action="store_true", default=False, help="use MOT or not")
     parser.add_argument("--ema_decay", type=float, default=0.9, help="decay rate for EMA")
+    parser.add_argument("--noise_var_factor", type=float, help="noise var factor")
     parser.add_argument("--save_content", action="store_true", default=False)
     parser.add_argument("--close_wandb", action="store_true", default=False)
     parser.add_argument("--no_grad_norm", action="store_true", default=False)
