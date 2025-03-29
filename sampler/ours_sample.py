@@ -56,7 +56,8 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 u_1 = z_1_all_scales[1] - noise_laplacian[1]
             x_t = tuple([x_t_0, x_t_1])
             u = [u_0, u_1]
-            loss_scales = [0.5 * (1 - time_seg_small), 0.5] # implement loss balance factors here
+            loss_scales = [1.0, 1.0] # implement loss balance factors here
+            # loss_scales = [0.5 * (1 - time_seg_small), 0.5] # implement loss balance factors here
             var_scale = [noise_laplacian[0].var(), noise_laplacian[1].var()] if args.variance_aware else None
     else:
         var_scale = None
