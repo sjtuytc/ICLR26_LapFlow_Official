@@ -513,6 +513,7 @@ if __name__ == "__main__":
     parser.add_argument("--no_grad_norm", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
+    parser.add_argument("--use_mask", action="store_true", default=False)
     parser.add_argument("--use_gvp", action="store_true", default=False)
     parser.add_argument(
         "--save_content_every",

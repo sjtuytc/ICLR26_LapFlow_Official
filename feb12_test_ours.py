@@ -350,6 +350,8 @@ if __name__ == "__main__":
     parser.add_argument("--dataset", help="name of dataset")
     parser.add_argument("--num_steps", type=int, default=40)
     parser.add_argument("--batch_size", type=int, default=200, help="sample generating batch size")
+    parser.add_argument("--noise_var_factor", type=float, help="noise var factor")
+    parser.add_argument("--use_mask", action="store_true", default=False)
 
     # sampling argument
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)

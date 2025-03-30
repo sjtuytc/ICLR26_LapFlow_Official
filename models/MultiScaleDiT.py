@@ -208,7 +208,7 @@ class MultiScaleDiT(nn.Module):
         class_dropout_prob=0.1,
         num_classes=1000,
         learn_sigma=False,
-        use_mask=True,
+        use_mask=False,
         use_mot=False
     ):
         super().__init__()
@@ -453,7 +453,8 @@ def create_network(config):
         in_channels=config.num_in_channels,
         class_dropout_prob=config.label_dropout,
         num_classes=config.num_classes,
-        use_mot=config.use_mot
+        use_mot=config.use_mot,
+        use_mask=config.use_mask,
     )
 
 if __name__ == "__main__":
