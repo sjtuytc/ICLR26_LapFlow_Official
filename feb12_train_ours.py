@@ -307,20 +307,20 @@ def train(args):
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
                 
-            if accelerator.is_main_process and iteration == 0:  # visualize noise processes
+            if accelerator.is_main_process and iteration == 0 and epoch <= 3:  # visualize noise processes
                 t = torch.arange(0, 1.2, 0.2).view(-1, 1, 1, 1).to(device)
                 duplicated_z1_data = z_1_data[0].repeat(len(t), 1, 1, 1)
                 u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, duplicated_z1_data, t, 0, 
                                                 num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
                 x_t = x_t[0] + up(x_t[1])
                 vis_image = first_stage_model.decode(x_t / args.scale_factor).sample
-                noise_prefix = f"noise_use_gvp_{args.use_gvp}_var_{args.noise_var_factor}"
+                noise_prefix = f"path_type_{args.path_type}_noise_use_gvp_{args.use_gvp}_var_{args.noise_var_factor}"
                 torchvision.utils.save_image(vis_image, os.path.join(exp_path, noise_prefix + "_scale_0.png"), normalize=True, value_range=(-1, 1))
                 u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, duplicated_z1_data, t, 1, 
                                 num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
                 vis_image = first_stage_model.decode(x_t / args.scale_factor).sample
                 torchvision.utils.save_image(vis_image, os.path.join(exp_path, noise_prefix + "_scale_1.png"), normalize=True, value_range=(-1, 1))
-                print(f"Image saved at {os.path.join(exp_path, noise_prefix + "_scale_0.png")}")
+                print(f"Noise visualization saved at {os.path.join(exp_path, noise_prefix + "_scale_0.png")}")
             # sample t
             t_schedule = 'linear' # ['linear', 'log']
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
@@ -390,10 +390,8 @@ def train(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("ddgan parameters")
     parser.add_argument("--seed", type=int, default=1024, help="seed used for initialization")
-
     parser.add_argument("--resume", action="store_true", default=False)
     parser.add_argument("--model_ckpt", type=str, default=None, help="Model ckpt to init from")
-
     parser.add_argument(
         "--model_type",
         type=str,
@@ -481,6 +479,7 @@ if __name__ == "__main__":
 
     # training
     parser.add_argument("--run_id", type=str, default="")
+    parser.add_argument("--path_type", type=str, default="")
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
     parser.add_argument("--dataset", default="cifar10", help="name of dataset")
     parser.add_argument("--datadir", default="./data")

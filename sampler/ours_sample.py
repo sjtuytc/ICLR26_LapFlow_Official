@@ -7,6 +7,33 @@ import torch.nn.functional as F
 from sampler.edify_image_sample import NFECount, down, up, generate_laplacian_pyramid, ADAPTIVE_SOLVER, FIXER_SOLVER, LAPLACIAN_SCALING_FACTOR
 
 
+def square_path(t, time_seg_small, scale, z_0_noise, data_term, args):
+    if scale == 1:
+        alpha_t = torch.cos((1 - t)**2 * np.pi / 2)
+        d_alpha_t = (1 - t) * np.pi * torch.sin((1 - t)**2 * np.pi / 2)
+        sigma_t = torch.sin((1-t)**2 * np.pi / 2)
+        d_sigma_t = -(1 - t) * np.pi * torch.cos((1 - t)**2 * np.pi / 2)
+        x_t = sigma_t * z_0_noise + alpha_t * data_term
+        u = d_sigma_t * z_0_noise + d_alpha_t * data_term
+        loss_scale = 1.0
+    else:
+        assert scale == 0, "only support scale 0 for square path"
+        alpha_t_0 = torch.cos((1 - t)**2 / (1 - time_seg_small) * np.pi / 2)
+        factor = np.pi / (2 * (1 - time_seg_small))
+        d_alpha_t_0 = torch.sin(((1 - t)**2) * factor) * (2 * (1 - t) * factor)
+        sigma_t_0 = torch.sin((1-t)**2 * np.pi / 2)
+        factor = np.pi / 2
+        d_sigma_t_0 = - torch.cos(((1 - t)**2) * factor) * (2 * (1 - t) * factor)
+        x_t = alpha_t_0 * data_term + sigma_t_0 * z_0_noise
+        u = d_alpha_t_0 * data_term + d_sigma_t_0 * z_0_noise
+        loss_scale = 1.0
+    return x_t, u, loss_scale
+
+
+def square_get_noise_at_seg(time_seg_small, noise):
+    return torch.sin((1-time_seg_small)**2 * np.pi / 2) * noise
+
+
 def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm, args, use_bilinear_up=False):
     # take in the data and t
     # 0 is real noise, 1 is real data
@@ -22,7 +49,10 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             else:
                 z_0_noise = down(z_0_noise, 2)
                 data_term = z_1_all_scales[1]  # eq 3.1
-            if args.use_gvp:
+            if args.path_type == "square":
+                x_t, u, loss_scale = square_path(t, time_seg_small, 1, z_0_noise, data_term, args)
+                loss_scales = [loss_scale]
+            elif args.use_gvp:
                 alpha_t = torch.cos((1 - t) * np.pi / 2)
                 d_alpha_t = np.pi / 2 * torch.sin((1 - t) * np.pi / 2)
                 sigma_t = torch.sin((1-t) * np.pi / 2)
@@ -38,7 +68,10 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             var_scale = z_0_noise.var() if args.variance_aware else None
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
-            if args.use_gvp:
+            if args.path_type == "square":
+                x_t_0, u_0, loss_scale_0 = square_path(t, time_seg_small, 0, noise_laplacian[0], z_1_all_scales[0], args)
+                x_t_1, u_1, loss_scale_1 = square_path(t, time_seg_small, 1, noise_laplacian[1], z_1_all_scales[1], args)
+            elif args.use_gvp:
                 alpha_t_0 = torch.cos((1 - t) / (1 - time_seg_small) * np.pi / 2)
                 d_alpha_t_0 = np.pi / 2 * torch.sin((1 - t) / (1 - time_seg_small) * np.pi / 2) / (1 - time_seg_small)
                 sigma_t_0 = torch.sin((1-t) * np.pi / 2)
@@ -126,8 +159,12 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
             return_images.append(denoised_scale_1[-1])
             # generating the largest scale
             current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            sigma_t_seg = 1 - args.time_seg_small if not args.use_gvp else np.sin((1 - args.time_seg_small) * np.pi / 2)
-            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_laplacians[0] * sigma_t_seg, denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
+            if args.path_type == "square":
+                noise_at_segment = square_get_noise_at_seg(noise_laplacians[0], args.time_seg_small)
+            else:
+                sigma_t_seg = 1 - args.time_seg_small if not args.use_gvp else np.sin((1 - args.time_seg_small) * np.pi / 2)
+                noise_at_segment = noise_laplacians[0] * sigma_t_seg
+            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_at_segment, denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
             final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
             # recover from laplacian
             denoised_scale_0_final = final_scale_0 + up(final_scale_1)

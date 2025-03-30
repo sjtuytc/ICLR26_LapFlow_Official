@@ -5,8 +5,8 @@
 #SBATCH --partition=coe-gpu            # Specify the partition
 #SBATCH --cpus-per-task=16              # Request 8 CPU cores per task
 #SBATCH --mem-per-cpu=32G              # Allocate 32 GB per CPU core
-#SBATCH --output=./saved_info/2025-03-18/O-%x.%j
-#SBATCH --error=./saved_info/2025-03-18/O-%x.%jE
+#SBATCH --output=./saved_info/2025-03-29/O-%x.%j
+#SBATCH --error=./saved_info/2025-03-29/O-%x.%jE
 #SBATCH --exclude=atl1-1-03-014-16-0
 
 ADDITIONAL_ARG="$@" 
