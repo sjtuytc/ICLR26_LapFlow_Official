@@ -381,6 +381,8 @@ if __name__ == "__main__":
     parser.add_argument("--image_space", action="store_true", default=False)
     parser.add_argument("--use_lfm", action="store_true", default=False)
     parser.add_argument("--cosmos", action="store_true", default=False)
+    parser.add_argument("--loss_weight_scale_0", type=float, default=1.0, help="loss weight 0")
+    parser.add_argument("--loss_weight_scale_1", type=float, default=1.0, help="loss weight 1")
     
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")

@@ -39,12 +39,10 @@ def second_path(t, time_seg_small, scale, z_0_noise, data_term, args):
         epsilon = 0 if args.epsilon is None else args.epsilon
         x_t = (1 - (1 - epsilon) * t) * z_0_noise + t * data_term  # eq 7
         u = - (1-epsilon) * z_0_noise + data_term  # eq 8
-        loss_scale = 1.0
     else:
         x_t = (t - time_seg_small) / (1 - time_seg_small) * data_term + (1 - t) * z_0_noise  # eq 3.3
         u = 1 / (1 - time_seg_small) * data_term - z_0_noise  # eq 3.4
-        loss_scale = 1.0
-    return x_t, u, loss_scale
+    return x_t, u
 
 
 def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm, args, use_bilinear_up=False):
@@ -57,6 +55,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
         if args.noise_var_factor is not None:
             z_0_noise = z_0_noise * args.noise_var_factor
         if scale_selector == 1:
+            loss_scales = [1.0]
             if use_lfm:
                 data_term = z_1_data
             else:
@@ -66,8 +65,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 x_t, u, loss_scale = square_path(t, time_seg_small, 1, z_0_noise, data_term, args)
                 loss_scales = [loss_scale]
             elif args.path_type == "second_more":
-                x_t, u, loss_scale = second_path(t, time_seg_small, 1, z_0_noise, data_term, args)
-                loss_scales = [loss_scale]
+                x_t, u = second_path(t, time_seg_small, 1, z_0_noise, data_term, args)
             elif args.use_gvp:
                 alpha_t = torch.cos((1 - t) * np.pi / 2)
                 d_alpha_t = np.pi / 2 * torch.sin((1 - t) * np.pi / 2)
@@ -75,12 +73,10 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 d_sigma_t = - np.pi / 2 * torch.cos((1-t) * np.pi / 2)
                 x_t = sigma_t * z_0_noise + alpha_t * data_term
                 u = d_sigma_t * z_0_noise + d_alpha_t * data_term
-                loss_scales = [1.0]
             else:
                 epsilon = 0 if args.epsilon is None else args.epsilon
                 x_t = (1 - (1 - epsilon) * t) * z_0_noise + t * data_term  # eq 7
                 u = - (1-epsilon) * z_0_noise + data_term  # eq 8
-                loss_scales = [1.0]
             var_scale = z_0_noise.std() if args.variance_aware else None
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
@@ -88,8 +84,8 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 x_t_0, u_0, loss_scale_0 = square_path(t, time_seg_small, 0, noise_laplacian[0], z_1_all_scales[0], args)
                 x_t_1, u_1, loss_scale_1 = square_path(t, time_seg_small, 1, noise_laplacian[1], z_1_all_scales[1], args)
             elif args.path_type == "second_more":
-                x_t_0, u_0, loss_scale_0 = second_path(t, time_seg_small, 0, z_0_noise, z_1_data, args)
-                x_t_1, u_1, loss_scale_1 = second_path(t, time_seg_small, 1, noise_laplacian[1], z_1_all_scales[1], args)
+                x_t_0, u_0 = second_path(t, time_seg_small, 0, z_0_noise, z_1_data, args)
+                x_t_1, u_1 = second_path(t, time_seg_small, 1, noise_laplacian[1], z_1_all_scales[1], args)
             elif args.use_gvp:
                 alpha_t_0 = torch.cos((1 - t) / (1 - time_seg_small) * np.pi / 2)
                 d_alpha_t_0 = np.pi / 2 * torch.sin((1 - t) / (1 - time_seg_small) * np.pi / 2) / (1 - time_seg_small)
@@ -110,7 +106,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 u_1 = z_1_all_scales[1] - noise_laplacian[1]
             x_t = tuple([x_t_0, x_t_1])
             u = [u_0, u_1]
-            loss_scales = [1.0, 1.0]  # todo: update this
+            loss_scales = [args.loss_weight_scale_0, args.loss_weight_scale_1]  # todo: update this
             # loss_scales = [0.5 * (1 - time_seg_small), 0.5] # implement loss balance factors here
             var_scale = [noise_laplacian[0].std(), noise_laplacian[1].std()] if args.variance_aware else None
     else:

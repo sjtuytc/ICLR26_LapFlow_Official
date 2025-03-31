@@ -96,11 +96,11 @@ def train(args):
     else:
         assert args.num_levels == 2, "Only support two levels for now"
         if args.model_1_path is not None:
-            smallest_model_exp_path = os.path.join(parent_dir, args.model_1_path)
+            smallest_model_path = os.path.join(parent_dir, args.model_1_path)
         else:
             smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
-        smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
-        if not os.path.exists(smallest_model_path):
+            smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
+        if not os.path.exists(smallest_model_path) and args.model_1_path is None:
             smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
         smallest_scale_ckpt = torch.load(smallest_model_path, map_location=device)[f'model_dict']
         for key in list(smallest_scale_ckpt.keys()):
@@ -531,6 +531,9 @@ if __name__ == "__main__":
     parser.add_argument("--model_1_path", type=str)
 
     # sampling arguments
+    parser.add_argument("--loss_weight_scale_0", type=float, default=1.0, help="step_size")
+    parser.add_argument("--loss_weight_scale_1", type=float, default=1.0, help="step_size")
+    
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")
