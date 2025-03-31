@@ -95,7 +95,10 @@ def train(args):
         training_model = single_scale_create_network(args).to(device, dtype=dtype)
     else:
         assert args.num_levels == 2, "Only support two levels for now"
-        smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
+        if args.model_1_path is not None:
+            smallest_model_exp_path = os.path.join(parent_dir, args.model_1_path)
+        else:
+            smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
         smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
         if not os.path.exists(smallest_model_path):
             smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
@@ -312,7 +315,10 @@ def train(args):
                 duplicated_z1_data = z_1_data[0].repeat(len(t), 1, 1, 1)
                 u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, duplicated_z1_data, t, 0, 
                                                 num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)
-                x_t = x_t[0] + up(x_t[1])
+                if args.path_type == "second_more":
+                    x_t = x_t[0]
+                else:
+                    x_t = x_t[0] + up(x_t[1])
                 vis_image = first_stage_model.decode(x_t / args.scale_factor).sample
                 noise_prefix = f"path_type_{args.path_type}_noise_use_gvp_{args.use_gvp}_var_{args.noise_var_factor}"
                 torchvision.utils.save_image(vis_image, os.path.join(exp_path, noise_prefix + "_scale_0.png"), normalize=True, value_range=(-1, 1))
@@ -522,6 +528,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--save_ckpt_every", type=int, default=50, help="save ckpt every x epochs")
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
+    parser.add_argument("--model_1_path", type=str)
 
     # sampling arguments
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
