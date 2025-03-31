@@ -343,6 +343,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
     parser.add_argument("--output_log", type=str, default="")
+    parser.add_argument("--path_type", type=str, default="")
 
     #######################################
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
