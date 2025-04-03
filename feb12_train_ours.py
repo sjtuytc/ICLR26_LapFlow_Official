@@ -144,7 +144,7 @@ def train(args):
         optimizer = optim.Adam(training_model.parameters(), lr=args.lr, weight_decay=0.0)
     else:
         optimizer = optim.AdamW(training_model.parameters(), lr=args.lr, weight_decay=0.0)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=1e-5)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.num_epoch, eta_min=args.lr_scheduler_min)
 
     if accelerator.is_main_process:
         if not os.path.exists(exp_path):
@@ -533,6 +533,7 @@ if __name__ == "__main__":
     # sampling arguments
     parser.add_argument("--loss_weight_scale_0", type=float, default=1.0, help="step_size")
     parser.add_argument("--loss_weight_scale_1", type=float, default=1.0, help="step_size")
+    parser.add_argument("--lr_scheduler_min", type=float, default=1e-5, help="step_size")
     
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
