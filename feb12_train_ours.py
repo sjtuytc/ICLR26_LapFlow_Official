@@ -306,7 +306,7 @@ def train(args):
                     best_epoch_loss = train_epoch_loss
                     torch.save(content, os.path.join(exp_path, "model_best.pth"))
                 
-                if epoch % args.save_ckpt_every == 0:  # commented out to save memory
+                if epoch % args.save_ckpt_every == 0 and epoch > args.start_save_epoch:  # commented out to save memory
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
                 
@@ -527,6 +527,7 @@ if __name__ == "__main__":
         help="save content for resuming every x epochs",
     )
     parser.add_argument("--save_ckpt_every", type=int, default=50, help="save ckpt every x epochs")
+    parser.add_argument("--start_save_epoch", type=int, default=0, help="save ckpt every x epochs")
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
     parser.add_argument("--model_1_path", type=str)
 
