@@ -367,6 +367,7 @@ def train(args):
             if not args.no_grad_norm:
                 grad_norm_tensor = torch.nn.utils.clip_grad_norm_(training_model.parameters(), max_norm=args.grad_clip_norm)
                 report_dict["grad_norm"] = grad_norm_tensor.item()
+            report_dict['lr'] = scheduler.get_lr()[0]
             accelerator.log(report_dict, step=global_step)
             optimizer.step()
             if args.use_ema:
