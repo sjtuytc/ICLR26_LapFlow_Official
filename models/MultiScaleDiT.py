@@ -30,6 +30,7 @@ class SelfAttention(nn.Module):
         attn_drop=0., proj_drop=0., attn_l2_norm=False, flash_if_available=False,
     ):
         super().__init__()
+        self.patch_nums, self.num_levels = patch_nums, len(patch_nums)
         assert embed_dim % num_heads == 0
         self.use_mot = use_mot
         self.num_heads, self.head_dim = num_heads, embed_dim // num_heads  # =64
@@ -66,8 +67,9 @@ class SelfAttention(nn.Module):
     # NOTE: attn_bias is None during inference because kv cache is enabled
     def forward(self, x, attn_bias):
         if self.use_mot:
-            qkv = [F.linear(input=x[scale_id], weight=self.mat_qkvs[scale_id].weight, 
-                             bias=torch.cat((self.q_biases[scale_id], getattr(self, f'zero_k_bias_{scale_id}'), self.v_biases[scale_id]))) 
+            qkv = [F.linear(input=x[scale_id], weight=self.mat_qkvs[scale_id + self.num_levels - len(x)].weight, 
+                             bias=torch.cat((self.q_biases[scale_id + self.num_levels - len(x)], 
+                                             getattr(self, f'zero_k_bias_{scale_id + self.num_levels - len(x)}'), self.v_biases[scale_id + self.num_levels - len(x)]))) 
                    for scale_id in range(len(x))]
             B, L, C = torch.cat(x, dim=1).shape
             qkv = torch.cat(qkv, dim=1).view(B, L, 3, self.num_heads, self.head_dim)
@@ -99,7 +101,7 @@ class SelfAttention(nn.Module):
             oup = slow_attn(query=q, key=k, value=v, scale=self.scale, attn_mask=attn_bias, dropout_p=dropout_p).transpose(1, 2).reshape(B, L, C)
         if self.use_mot:
             oup = oup.split([ele.shape[1] for ele in x], dim=1)
-            return [self.proj_drop(self.projs[scale_id](oup[scale_id])) for scale_id in range(len(x))]
+            return [self.proj_drop(self.projs[idx + self.num_levels - len(x)](oup[idx])) for idx in range(len(x))]
         else:
             return self.proj_drop(self.proj(oup))
         # attn = (q @ k.transpose(-2, -1)).add_(attn_bias + self.local_rpb())  # BHLc @ BHcL => BHLL
@@ -134,6 +136,7 @@ class MultiScaleDiTBlock(nn.Module):
                 nn.Linear(hidden_size, 6 * hidden_size, bias=True)
             )
         self.patch_nums = patch_nums
+        self.num_levels = len(patch_nums)
         self.patch_num_sum = sum([ele**2 for ele in self.patch_nums])
         self.use_mask = use_mask
         # multi scale version, casual mask
@@ -146,31 +149,48 @@ class MultiScaleDiTBlock(nn.Module):
         casual_mask = torch.where(d <= dT, 0., -torch.inf).reshape(1, 1, self.T_sum, self.T_sum)
         self.register_buffer('casual_mask', casual_mask.contiguous())
 
-    def forward(self, x, c):
+    def forward(self, x, c, pad_mask_list=None):
         if self.use_mot:
             modulated_x = []
             gate_msas, shift_mlps, scale_mlps, gate_mlps = [], [], [], []
-            for scale_id, _ in enumerate(self.patch_nums):
-                shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulations[scale_id](c).chunk(6, dim=1)
+            for idx, cur_x in enumerate(x):
+                cur_real_idx = idx + self.num_levels - len(x)
+                shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulations[cur_real_idx](c).chunk(6, dim=1)
                 gate_msas.append(gate_msa)
                 shift_mlps.append(shift_mlp)
                 scale_mlps.append(scale_mlp)
                 gate_mlps.append(gate_mlp)
-                cur_x = modulate(self.norm1s[scale_id](x[scale_id]), shift_msa, scale_msa)
+                cur_x = modulate(self.norm1s[cur_real_idx](cur_x), shift_msa, scale_msa)
                 modulated_x.append(cur_x)
+            
             if self.use_mask:
                 T_sum = torch.cat(modulated_x, dim=1).shape[1]
-                attn_mask = self.casual_mask[:, :, :T_sum, :T_sum]  # not very correct, check this
+                attn_mask = self.casual_mask[:, :, -T_sum:, -T_sum:]
+                if pad_mask_list is not None:
+                    pad_mask_matrix = torch.zeros_like(attn_mask)
+                    pad_mask_matrix = pad_mask_matrix.masked_fill(pad_mask_list == 1, -torch.inf)
+                    attn_mask = attn_mask + pad_mask_matrix
             else:
                 attn_mask = None
             global_attn_x = self.attn(x=modulated_x, attn_bias=attn_mask)
-            for scale_id, _ in enumerate(self.patch_nums):
-                x[scale_id] = x[scale_id] + gate_msas[scale_id].unsqueeze(1) * global_attn_x[scale_id]
-                modulated_x_before_mlp = modulate(self.norm2s[scale_id](x[scale_id]), shift_mlps[scale_id], scale_mlps[scale_id])
-                x[scale_id] = x[scale_id] + gate_mlps[scale_id].unsqueeze(1) * self.mlps[scale_id](modulated_x_before_mlp)
+            for idx, _ in enumerate(global_attn_x):
+                cur_real_idx = idx + self.num_levels - len(x)
+                x[idx] = x[idx] + gate_msas[idx].unsqueeze(1) * global_attn_x[idx]
+                modulated_x_before_mlp = modulate(self.norm2s[cur_real_idx](x[idx]), shift_mlps[idx], scale_mlps[idx])
+                x[idx] = x[idx] + gate_mlps[idx].unsqueeze(1) * self.mlps[cur_real_idx](modulated_x_before_mlp)
         else:
+            if self.use_mask:
+                bs, T_sum = x.shape[0], x.shape[1]
+                attn_mask = self.casual_mask[:, :, -T_sum:, -T_sum:]
+                if pad_mask_list is not None and len(pad_mask_list) > 0:
+                    pad_mask_list = pad_mask_list[:, None, None, :].expand(bs, 1, T_sum, T_sum)
+                    pad_mask_matrix = torch.zeros_like(pad_mask_list).to(dtype=torch.float32)
+                    pad_mask_matrix = pad_mask_matrix.masked_fill(pad_mask_list == 1, -torch.inf)
+                    attn_mask = attn_mask + pad_mask_matrix
+            else:
+                attn_mask = None
             shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=1)
-            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=None)
+            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=attn_mask)
             x = x + gate_mlp.unsqueeze(1) * self.mlp(modulate(self.norm2(x), shift_mlp, scale_mlp))
         return x
 
@@ -188,11 +208,12 @@ class MultiScaleDiT(nn.Module):
         class_dropout_prob=0.1,
         num_classes=1000,
         learn_sigma=False,
-        use_mask=True,
+        use_mask=False,
         use_mot=False
     ):
         super().__init__()
         self.input_size = input_size
+        self.num_levels = len(input_size)
         self.learn_sigma = learn_sigma
         self.in_channels = in_channels
         self.out_channels = in_channels * 2 if learn_sigma else in_channels
@@ -217,7 +238,8 @@ class MultiScaleDiT(nn.Module):
 
         # This is the global attention block
         self.blocks = nn.ModuleList([
-                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, mlp_ratio=mlp_ratio, use_mask=use_mask, use_mot=use_mot) for _ in range(depth)
+                MultiScaleDiTBlock(self.input_size, hidden_size, num_heads, patch_size, 
+                                   mlp_ratio=mlp_ratio, use_mask=use_mask, use_mot=use_mot) for _ in range(depth)
             ])
         if self.use_mot:
             self.final_layers = nn.ModuleList([FinalLayer(hidden_size, patch_size, self.out_channels) for _ in self.input_size])
@@ -293,7 +315,7 @@ class MultiScaleDiT(nn.Module):
         imgs = x.reshape(shape=(x.shape[0], c, h * p, h * p))
         return imgs
 
-    def forward(self, t, x_list, y):
+    def forward(self, t, x_list, var_scale=None, y=None, pad_masks=None):
         """
         Forward pass of DiT.
         input x_list: a list of x of different spatial inputs
@@ -302,9 +324,15 @@ class MultiScaleDiT(nn.Module):
         y: (N,) tensor of class labels
         """
         assert type(x_list) == list or type(x_list) == tuple, "the input of MultiScaleDiT should be a list of tensors"
-        output_list = []
+        assert var_scale is None or type(var_scale) == list
+        if var_scale is not None:
+            x_list = [one_x / one_scale for one_x, one_scale in zip(x_list, var_scale)]
+        output_list, pad_masks_list = [], []
         for i, x in enumerate(x_list):
-            output_list.append(self.x_embedder[i](x) + self.pos_embed[i]) # T = H * W / patch_size ** 2
+            cur_real_idx = i + self.num_levels - len(x_list)
+            output_list.append(self.x_embedder[cur_real_idx](x) + self.pos_embed[cur_real_idx]) # T = H * W / patch_size ** 2
+            if pad_masks is not None:
+                pad_masks_list.append(pad_masks[i].unsqueeze(-1) * torch.ones(x.shape[0], output_list[-1].shape[1], dtype=torch.bool, device=pad_masks[i].device))
         t = self.t_embedder(t)                   # (N, D)
         y = self.y_embedder(y, self.training)    # (N, D)
         c = t + y                                # (N, D)
@@ -312,11 +340,15 @@ class MultiScaleDiT(nn.Module):
             x = output_list
             for block in self.blocks:
                 x = block(x, c)         # (N, T_sum, D)
-            res_list = [self.unpatchify(self.final_layers[idx](res, c)) for idx, res in enumerate(x)]
-        else:
+            res_list = []
+            for idx, cur_x in enumerate(x):
+                res_list.append(self.unpatchify(self.final_layers[i + self.num_levels - len(x)](cur_x, c)))
+        else:  # this is not supported
             x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
+            if pad_masks is not None:
+                pad_masks_list = torch.cat(pad_masks_list, dim=1)
             for block in self.blocks:
-                x = block(x, c)                      # (N, T_sum, D)
+                x = block(x, c, pad_masks_list)                      # (N, T_sum, D)
             # Compute split sizes based on output_list
             split_sizes = [one_output.shape[1] for one_output in output_list]
 
@@ -325,12 +357,16 @@ class MultiScaleDiT(nn.Module):
 
             # Apply final_layer and unpatchify in a single loop
             res_list = [self.unpatchify(self.final_layer(res, c)) for res in res_list]
+        if var_scale is not None:
+            res_list = [one_res * one_scale for one_res, one_scale in zip(res_list, var_scale)]
         return tuple(res_list)
 
-    def forward_with_cfg(self, t, x_list, y, cfg_scale):
+    def forward_with_cfg(self, t, x_list, var_scale=None, y=None, cfg_scale=None):
         """
         Forward pass of DiT, but also batches the unconditional forward pass for classifier-free guidance.
         """
+        if var_scale is not None:
+            x_list = [one_x / one_scale for one_x, one_scale in zip(x_list, var_scale)]
         assert type(x_list) == list or type(x_list) == tuple, "the input of MultiScaleDiT should be a list of tensors"
         # https://github.com/openai/glide-text2im/blob/main/notebooks/text2im.ipynb
         combined_list = []
@@ -350,6 +386,8 @@ class MultiScaleDiT(nn.Module):
             half_eps = uncond_eps + cfg_scale * (cond_eps - uncond_eps)
             eps = torch.cat([half_eps, half_eps], dim=0)
             model_out_list[i] = torch.cat([eps, rest], dim=1)
+        if var_scale is not None:
+            model_out_list = [one_res * one_scale for one_res, one_scale in zip(model_out_list, var_scale)]
         return tuple(model_out_list)
     
     @property
@@ -411,11 +449,12 @@ def create_network(config):
         raise NotImplementedError("The original ADM model is not implemented in this code.")
     
     return MultiScaleDiT_models[config.model_type](
-        input_size=[config.image_size // config.f, config.image_size // config.f // 2],
+        input_size=config.input_size,
         in_channels=config.num_in_channels,
         class_dropout_prob=config.label_dropout,
         num_classes=config.num_classes,
-        use_mot=config.use_mot
+        use_mot=config.use_mot,
+        use_mask=config.use_mask,
     )
 
 if __name__ == "__main__":

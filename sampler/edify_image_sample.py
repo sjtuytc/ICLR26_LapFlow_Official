@@ -21,13 +21,18 @@ LAPLACIAN_SCALING_FACTOR = 2
 
 
 def down(x, factor):
+    if len(x.shape) == 3:
+        return down(x.unsqueeze(0), factor)[0]
     x_height, x_width = x.shape[-2], x.shape[-1]
     return F.interpolate(x, size=(x_height // factor, x_width // factor), mode='bilinear')
 
 
-def up(x):
+def up(x, use_bilinear_up=False):
+    if len(x.shape) == 3:
+        return up(x.unsqueeze(0), use_bilinear_up=use_bilinear_up)[0]
+    mode = 'bilinear' if use_bilinear_up else 'nearest'
     x_height, x_width = x.shape[-2], x.shape[-1]
-    return F.interpolate(x, size=(x_height * LAPLACIAN_SCALING_FACTOR, x_width * LAPLACIAN_SCALING_FACTOR), mode='nearest')  # following Edify Image eq 11
+    return F.interpolate(x, size=(x_height * LAPLACIAN_SCALING_FACTOR, x_width * LAPLACIAN_SCALING_FACTOR), mode=mode)  # following Edify Image eq 11
 
 
 def generate_xt_and_u(time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm):
@@ -146,21 +151,31 @@ def edify_image_sample_from_model(models, scale_selector, noise_gaussian_scale_0
         return torch.cat(return_images)
 
 
-def generate_laplacian_pyramid(max_res_data, num_levels, disable_residual=False, ):
+def generate_laplacian_pyramid(max_res_data, num_levels, disable_residual=False, use_bilinear_up=False):
     if disable_residual: # not supported
         laplacian_data = [max_res_data, down(max_res_data), down(down(max_res_data))]
         raise RuntimeError("Not supported")
     else:
         if num_levels == 2:
             x1 = down(max_res_data, 2) # smallest scale # 1a
-            x0 = max_res_data - up(down(max_res_data, 2)) # 1b
+            x0 = max_res_data - up(down(max_res_data, 2), use_bilinear_up) # 1b
             laplacian_data = [x0, x1]
-        else:
-            # only support 3 scales for now
-            x2 = down(down(max_res_data, 2), 2) # smallest scale # 1a
-            x1 = down(max_res_data, 2) - up(x2) # 1b
-            x0 = max_res_data - up(down(max_res_data, 2)) # 1c
-            laplacian_data = [x0, x1, x2]
+        else:  # todo: use this only for all num_levels
+            laplacian_data = []
+            current_scale = max_res_data
+            # Downsample to generate coarse levels
+            for i in range(num_levels - 1):
+                downscaled = down(current_scale, 2)
+                residual = current_scale - up(downscaled, use_bilinear_up)
+                laplacian_data.append(residual)
+                current_scale = downscaled
+            # Add the coarsest scale
+            laplacian_data.append(current_scale)
+            # hard_coded_laplacian = [max_res_data - up(down(max_res_data, 2), use_bilinear_up), down(max_res_data, 2) - up(down(down(max_res_data, 2), 2), use_bilinear_up), down(down(max_res_data, 2), 2)]
+            # diff_0 = laplacian_data[0] - hard_coded_laplacian[0]
+            # diff_1 = laplacian_data[1] - hard_coded_laplacian[1]
+            # diff_2 = laplacian_data[2] - hard_coded_laplacian[2]
+            # print(f"diff_0: {diff_0}, diff_1: {diff_1}, diff_2: {diff_2}")
     return laplacian_data # List of tensors, ordered min_res to max_res
 
 

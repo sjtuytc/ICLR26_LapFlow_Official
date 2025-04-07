@@ -249,13 +249,15 @@ class DiT(nn.Module):
 
         return ckpt_forward
 
-    def forward(self, t, x, y=None, **kwargs):
+    def forward(self, t, x, var_scale=None, y=None, **kwargs):
         """
         Forward pass of DiT.
         x: (N, C, H, W) tensor of spatial inputs (images or latent representations of images)
         t: (N,) tensor of diffusion timesteps
         y: (N,) tensor of class labels
         """
+        if var_scale is not None:
+            x = x / var_scale
         if y is None:
             y = torch.ones(x.size(0), dtype=torch.long, device=x.device) * (self.y_embedder.get_in_channels() - 1)
         x = self.x_embedder(x) + self.pos_embed  # (N, T, D), where T = H * W / patch_size ** 2
@@ -269,12 +271,16 @@ class DiT(nn.Module):
                 x = torch.utils.checkpoint.checkpoint(self.ckpt_wrapper(block), x, c)
         x = self.final_layer(x, c)  # (N, T, patch_size ** 2 * out_channels)
         x = self.unpatchify(x)  # (N, out_channels, H, W)
+        if var_scale is not None:
+            x = x * var_scale
         return x
 
-    def forward_with_cfg(self, t, x, y=None, cfg_scale=1.0, **kwargs):
+    def forward_with_cfg(self, t, x, var_scale=None, y=None, cfg_scale=1.0, **kwargs):
         """
         Forward pass of DiT, but also batches the unconditional forward pass for classifier-free guidance.
         """
+        if var_scale is not None:
+            x = x / var_scale
         # https://github.com/openai/glide-text2im/blob/main/notebooks/text2im.ipynb
         half = x[: len(x) // 2]
         combined = torch.cat([half, half], dim=0)
@@ -287,7 +293,10 @@ class DiT(nn.Module):
         cond_eps, uncond_eps = torch.split(eps, len(eps) // 2, dim=0)
         half_eps = uncond_eps + cfg_scale * (cond_eps - uncond_eps)
         eps = torch.cat([half_eps, half_eps], dim=0)
-        return torch.cat([eps, rest], dim=1)
+        return_val = torch.cat([eps, rest], dim=1)
+        if var_scale is not None:
+            return_val = return_val * var_scale
+        return return_val
 
 
 #################################################################################

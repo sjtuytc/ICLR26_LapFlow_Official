@@ -58,3 +58,5 @@ LSGM/
 LSGM/*
 NVAE
 bash_scripts/.*
+*.png
+*.jpg

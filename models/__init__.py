@@ -2,7 +2,7 @@ from .DiT import DiT_models
 from .MultiScaleDiT import MultiScaleDiT_models
 from .EDM import get_edm_network
 from .guided_diffusion.unet import UNetModel, UNetModelAttn
-
+from .vq_llama import *
 
 def create_network(config):
     if config.use_origin_adm:

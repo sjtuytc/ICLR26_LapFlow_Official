@@ -8,7 +8,7 @@
 import argparse
 import math
 import os
-
+import cv2
 import numpy as np
 import torch
 import torch.distributed as dist
@@ -34,41 +34,19 @@ ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
 
 
-class NFECount(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-        self.register_buffer("nfe", torch.tensor(0.0))
-
-    def __call__(self, t, x, *args, **kwargs):
-        self.nfe += 1.0
-        return self.model(t, x, *args, **kwargs)
-
-
-def sample_from_model_with_fixed_step_solver(model, x, model_kwargs, generator, args):
-    sample = karras_sample(
-        model,
-        x,
-        steps=args.num_steps,
-        model_kwargs=model_kwargs,
-        device=x.device,
-        clip_denoised=False,
-        sigma_min=1e-5,
-        sigma_max=1.0,
-        s_tmin=0.0,
-        s_tmax=1.0,
-        s_churn=0.0,
-        sampler=args.method,
-        rho=1.0,
-        ts=range(0, args.num_steps, 15),
-        generator=generator,
-    )
-    return sample
-
-
+def safe_load_model(model, model_ckpt):
+    for key in list(model_ckpt.keys()):
+        if key.startswith("module."):
+            model_ckpt[key[7:]] = model_ckpt.pop(key)
+    model.load_state_dict(model_ckpt, strict=True)
+    model.eval()
+    for param in model.parameters():
+        param.requires_grad = False
+    return model
+    
+    
 def ours_test(rank, gpu, args):
     from diffusers.models import AutoencoderKL
-
 
     # torch.backends.cuda.matmul.allow_tf32 = True
     torch.set_grad_enabled(False)
@@ -79,12 +57,25 @@ def ours_test(rank, gpu, args):
     torch.cuda.manual_seed_all(seed)
 
     device = torch.device("cuda:{}".format(gpu))
-
     if args.dataset == "cifar10":
         real_img_dir = "pytorch_fid/cifar10_train_stat.npy"
     elif args.dataset == "celeba_256":
-        if args.image_size == 256:
-            real_img_dir = "pytorch_fid/celebahq_stat.npy"
+        if args.image_size == 256 or args.image_size == 512:
+            # real_img_dir = "pytorch_fid/celebahq_stat.npy"
+            data_dir = "data/celeba-lmdb"
+            real_img_dir = "data/celeba_256"
+            if not os.path.exists(real_img_dir):
+                print("Generating GT 256x256")
+                os.makedirs(real_img_dir, exist_ok=True)
+                dataset = LMDBDataset(root=data_dir, name="celeba", train=True, transform=None)
+                global_idx = 0
+                while global_idx < 50000:
+                    for idx, one_d in enumerate(dataset):
+                        if idx >= len(dataset) - 1:
+                            break
+                        img = one_d[0]
+                        img.save(os.path.join(real_img_dir, f"{global_idx}.jpg"))
+                        global_idx += 1
         else:
             assert args.image_size == 128, "Only support 128x128 CelebA"
             data_dir = "data/celeba-lmdb"
@@ -114,54 +105,63 @@ def ours_test(rank, gpu, args):
         real_img_dir = args.real_img_dir
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
-    first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device)
-    parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     dtype = torch.float32
-
-    # load smallest model (content model)
-    model_scale_1_exp_path = os.path.join(parent_dir, args.exp + f"_scale_1")
-    model_scale_1 = os.path.join(model_scale_1_exp_path, f"model_best.pth")  # zelin debugging
-    model_scale_1_ckpt = torch.load(model_scale_1, map_location=device)[f'model_dict']
-    for key in list(model_scale_1_ckpt.keys()):
-        if key.startswith("module."):
-            model_scale_1_ckpt[key[7:]] = model_scale_1_ckpt.pop(key)
-    args.image_size = args.image_size // 2
-    model_scale_1 = single_scale_create_network(args).to(device)
-    model_scale_1.load_state_dict(model_scale_1_ckpt, strict=True)
-    model_scale_1.eval()
-    for param in model_scale_1.parameters():
-        param.requires_grad = False
-    args.image_size = args.image_size * 2
-    # load model scale 0
-    image_res_largest = args.image_size // args.f
-    args.input_size = [image_res_largest // 2, image_res_largest]
-    model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
-    model_scale_0_exp_path = os.path.join(parent_dir, args.exp + f"_scale_0")
-    if args.epoch_id != "best" and int(args.epoch_id) < 0:
-        print("Loading content model...")
-        model_scale_0_ckpt = torch.load(
-           os.path.join(model_scale_0_exp_path, f"content.pth"),
-            map_location=device,
-        )['model_dict']
+    if args.cosmos:
+        from cosmos_tokenizer.image_lib import ImageTokenizer
+        model_name = "Cosmos-0.1-Tokenizer-CI8x8"
+        vae_encoder = ImageTokenizer(checkpoint_enc=f'saved_info/{model_name}/encoder.jit').to(device)
+        vae_decoder = ImageTokenizer(checkpoint_dec=f'saved_info/{model_name}/decoder.jit').to(device)
     else:
-        model_path = os.path.join(model_scale_0_exp_path, f"model_{args.epoch_id}.pth")
-        print("Loading model from", model_path)
-        model_scale_0_ckpt = torch.load(
-            model_path,
-            map_location=device,
-        )['model_dict']   # use this to load pretrained official released ckpt
-    print("Finish loading model")
-    # loading weights from ddp in single gpu             
-    for key in list(model_scale_0_ckpt.keys()):
-        if key.startswith("module."):
-            model_scale_0_ckpt[key[7:]] = model_scale_0_ckpt.pop(key)
-    model_scale_0.load_state_dict(model_scale_0_ckpt, strict=True)
-    model_scale_0.eval()
-    for param in model_scale_0.parameters():
-        param.requires_grad = False
+        first_stage_model = AutoencoderKL.from_pretrained(args.pretrained_autoencoder_ckpt).to(device, dtype=dtype)
+        first_stage_model = first_stage_model.eval()
+        first_stage_model.train = False
+        for param in first_stage_model.parameters():
+            param.requires_grad = False
+    parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
+
+    # load model scale 0
+    if args.use_lfm:
+        testing_model = single_scale_create_network(args).to(device, dtype=dtype)
+        model_exp_path = os.path.join(parent_dir, args.exp + "_scale_1")
+        if args.epoch_id != "best" and int(args.epoch_id) < 0:
+            print("Loading content model...")
+            model_ckpt = torch.load(
+            os.path.join(model_exp_path, f"content.pth"),
+                map_location=device,
+            )['model_dict']
+        else:
+            model_path = os.path.join(model_exp_path, f"model_{args.epoch_id}.pth")
+            print("Loading model from", model_path)
+            model_ckpt = torch.load(
+                model_path,
+                map_location=device,
+            )['model_dict']   # use this to load pretrained official released ckpt
+        print("Finish loading model")
+        # loading weights from ddp in single gpu             
+        for key in list(model_ckpt.keys()):
+            if key.startswith("module."):
+                model_ckpt[key[7:]] = model_ckpt.pop(key)
+        testing_model.load_state_dict(model_ckpt, strict=True)
+        testing_model.eval()
+        for param in testing_model.parameters():
+            param.requires_grad = False
+        save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+    else:
+        args.image_size = args.image_size // 2
+        model_scale_1 = single_scale_create_network(args).to(device, dtype=dtype)
+        model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict'] 
+        model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
+        args.image_size = args.image_size * 2
+        image_res_largest = args.image_size // args.f
+        args.input_size = [image_res_largest, image_res_largest // 2]
+        model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
+        model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
+        model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
+        save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-")}"
+        # save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
 
     iters_needed = args.n_sample // args.batch_size
-    save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+    
     
     if args.method in FIXER_SOLVER:
         save_dir += "_s{}".format(args.num_steps)
@@ -198,9 +198,14 @@ def ours_test(rank, gpu, args):
             else:
                 model_kwargs = dict(y=y)
 
-        sample_models = [model_scale_0, model_scale_1]
         if not args.use_karras_samplers:
-            fake_sample = ours_sample_from_model(sample_models, 0, x, model_kwargs, args, use_lfm=False, largest_only=True)
+            if args.use_lfm:
+                scale = 1
+                sample_models = [testing_model]
+            else:
+                scale = 0
+                sample_models = [model_scale_0, model_scale_1]
+            fake_sample = ours_sample_from_model(sample_models, scale, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 
@@ -209,6 +214,8 @@ def ours_test(rank, gpu, args):
 
         if args.image_space:
             fake_image = fake_sample
+        elif args.cosmos:
+            fake_image = vae_decoder.decode(fake_sample[-1].to(torch.bfloat16) / args.scale_factor)
         else:
             fake_image = first_stage_model.decode(fake_sample / args.scale_factor).sample
         return fake_image
@@ -236,8 +243,6 @@ def ours_test(rank, gpu, args):
                     for j, x in enumerate(fake_image):
                         index = j * args.world_size + rank + total
                         torchvision.utils.save_image(x, "{}/{}.jpg".format(save_dir, index))
-                if rank == 0:
-                    print("generating batch ", i)
                 total += global_batch_size
 
         # make sure all processes have finished
@@ -286,7 +291,10 @@ if __name__ == "__main__":
     parser.add_argument("--compute_fid", action="store_true", default=False, help="whether or not compute FID")
     parser.add_argument("--compute_nfe", action="store_true", default=False, help="whether or not compute NFE")
     parser.add_argument("--measure_time", action="store_true", default=False, help="wheter or not measure time")
+    parser.add_argument("--use_gvp", action="store_true", default=False, help="wheter or not measure time")
     parser.add_argument("--epoch_id", type=str)
+    parser.add_argument("--model_0_path", type=str)
+    parser.add_argument("--model_1_path", type=str)
     parser.add_argument("--n_sample", type=int, default=50000, help="number of sampled images")
 
     parser.add_argument(
@@ -326,6 +334,7 @@ if __name__ == "__main__":
 
     # Original ADM
     parser.add_argument("--layout", action="store_true")
+    parser.add_argument("--variance_aware", action="store_true", default=False, help="use variance aware training")
     parser.add_argument("--use_mot", action="store_true", default=False, help="use MOT or not")
     parser.add_argument("--use_origin_adm", action="store_true")
     parser.add_argument("--use_scale_shift_norm", type=bool, default=True)
@@ -334,6 +343,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--pretrained_autoencoder_ckpt", type=str, default="stabilityai/sd-vae-ft-mse")
     parser.add_argument("--output_log", type=str, default="")
+    parser.add_argument("--path_type", type=str, default="")
 
     #######################################
     parser.add_argument("--exp", default="experiment_cifar_default", help="name of experiment")
@@ -341,6 +351,8 @@ if __name__ == "__main__":
     parser.add_argument("--dataset", help="name of dataset")
     parser.add_argument("--num_steps", type=int, default=40)
     parser.add_argument("--batch_size", type=int, default=200, help="sample generating batch size")
+    parser.add_argument("--noise_var_factor", type=float, help="noise var factor")
+    parser.add_argument("--use_mask", action="store_true", default=False)
 
     # sampling argument
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
@@ -368,7 +380,11 @@ if __name__ == "__main__":
     parser.add_argument("--step_size", type=float, default=0.01, help="step_size")
     parser.add_argument("--perturb", action="store_true", default=False)
     parser.add_argument("--image_space", action="store_true", default=False)
-
+    parser.add_argument("--use_lfm", action="store_true", default=False)
+    parser.add_argument("--cosmos", action="store_true", default=False)
+    parser.add_argument("--loss_weight_scale_0", type=float, default=1.0, help="loss weight 0")
+    parser.add_argument("--loss_weight_scale_1", type=float, default=1.0, help="loss weight 1")
+    
     # ddp
     parser.add_argument("--num_proc_node", type=int, default=1, help="The number of nodes in multi node env.")
     parser.add_argument("--num_process_per_node", type=int, default=1, help="number of gpus")
@@ -399,5 +415,4 @@ if __name__ == "__main__":
             p.join()
     else:
         print("starting in debug mode")
-
         init_processes(0, size, ours_test, args)

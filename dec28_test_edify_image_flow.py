@@ -119,7 +119,7 @@ def zelin_test_two_level(rank, gpu, args):
 
     # load smallest model (content model)
     model_scale_1_exp_path = os.path.join(parent_dir, args.exp + f"_scale_1")
-    model_scale_1 = os.path.join(model_scale_1_exp_path, f"content.pth")
+    model_scale_1 = os.path.join(model_scale_1_exp_path, f"model_best.pth")
     model_scale_1_ckpt = torch.load(model_scale_1, map_location=device)[f'model_dict']
     for key in list(model_scale_1_ckpt.keys()):
         if key.startswith("module."):
@@ -134,7 +134,7 @@ def zelin_test_two_level(rank, gpu, args):
     # load model scale 0
     model_scale_0 = single_scale_create_network(args).to(device, dtype=dtype)
     model_scale_0_exp_path = os.path.join(parent_dir, args.exp + f"_scale_0")
-    if args.epoch_id < 0:
+    if args.epoch_id != "best" and int(args.epoch_id) < 0:
         if rank == 0:
             print("Loading content model...")
         model_scale_0_ckpt = torch.load(
@@ -284,7 +284,7 @@ if __name__ == "__main__":
     parser.add_argument("--compute_fid", action="store_true", default=False, help="whether or not compute FID")
     parser.add_argument("--compute_nfe", action="store_true", default=False, help="whether or not compute NFE")
     parser.add_argument("--measure_time", action="store_true", default=False, help="wheter or not measure time")
-    parser.add_argument("--epoch_id", type=int, default=1000)
+    parser.add_argument("--epoch_id", type=str, default=1000)
     parser.add_argument("--n_sample", type=int, default=50000, help="number of sampled images")
 
     parser.add_argument(
