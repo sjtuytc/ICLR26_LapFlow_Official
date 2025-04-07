@@ -29,7 +29,7 @@ from models.MultiScaleDiT import create_network as multi_scale_create_network
 from torchdiffeq import odeint_adjoint as odeint
 from train_flow_latent import get_weight, generate_run_id
 from torch import nn
-from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u, down, up
+from sampler.ours_sample import ours_sample_from_model, generate_xt_and_u, down, up, sample_logit_normal
 from sampler.lfm_sample import lfm_run_sampling
 from sampler.random_util import DeterministicGenerator
 from ddp_utils import init_processes
@@ -328,18 +328,19 @@ def train(args):
                 torchvision.utils.save_image(vis_image, os.path.join(exp_path, noise_prefix + "_scale_1.png"), normalize=True, value_range=(-1, 1))
                 print(f"Noise visualization saved at {os.path.join(exp_path, noise_prefix + "_scale_0.png")}")
             # sample t
-            t_schedule = 'linear' # ['linear', 'log']
+            t_schedule = 'linear' if not args.use_lognorm_sample else "lognorm"
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
             if args.num_levels == 2:                    
                 if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
                     if t_schedule == "linear":
                         t = args.time_seg_small + t * (1 - args.time_seg_small)
-                    elif t_schedule == "log":
-                        t = args.time_seg_small * ((1 / args.time_seg_small) ** t)
                     else:
                         assert NotImplementedError("Not supported schedulers")
                 else: # small res trained throughout the [0, 1]
-                    t = t
+                    if t_schedule == "lognorm":
+                        t = sample_logit_normal(args.lognorm_m, args.lognorm_s, t.shape).to(device)
+                    else:
+                        t = t
             else:
                 assert t_schedule == "linear", "Only linear schedule is supported for now"
                 time_segments = [0.0] + args.time_segments + [1.0]
@@ -532,11 +533,14 @@ if __name__ == "__main__":
     parser.add_argument("--plot_every", type=int, default=5, help="plot every x epochs")
     parser.add_argument("--model_1_path", type=str)
 
-    # sampling arguments
     parser.add_argument("--loss_weight_scale_0", type=float, default=1.0, help="step_size")
     parser.add_argument("--loss_weight_scale_1", type=float, default=1.0, help="step_size")
+    parser.add_argument("--lognorm_m", type=float, default=0.0, help="step_size")
+    parser.add_argument("--lognorm_s", type=float, default=1.0, help="step_size")
+    parser.add_argument("--use_lognorm_sample", action="store_true", default=False)
+
+    # sampling arguments
     parser.add_argument("--lr_scheduler_min", type=float, default=1e-5, help="step_size")
-    
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
     parser.add_argument("--atol", type=float, default=1e-5, help="absolute tolerance error")
     parser.add_argument("--rtol", type=float, default=1e-5, help="absolute tolerance error")

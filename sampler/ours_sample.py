@@ -1,3 +1,4 @@
+import math
 import torch
 import numpy as np
 import torch.nn as nn
@@ -43,6 +44,20 @@ def second_path(t, time_seg_small, scale, z_0_noise, data_term, args):
         x_t = (t - time_seg_small) / (1 - time_seg_small) * data_term + (1 - t) * z_0_noise  # eq 3.3
         u = 1 / (1 - time_seg_small) * data_term - z_0_noise  # eq 3.4
     return x_t, u
+
+
+# def get_pi_t_lognormal(param_m, param_s, t):
+#     pre_coeff1 = 1 / (param_s * math.sqrt(2*math.pi))
+#     pre_coeff2 = 1 / (t * (1 - t))
+#     exp = torch.exp(-(torch.log(t / (1 - t)) - param_m) ** 2 / (2*param_s**2))
+#     pi_t_lognormal = pre_coeff1 * pre_coeff2 * exp
+#     return pi_t_lognormal
+
+def sample_logit_normal(param_m, param_s, t_shape):
+    std = torch.exp(torch.tensor(0.5 * param_s ** 2)).view(1).expand(t_shape)
+    eps = torch.randn_like(std)
+    u = param_m + eps * std
+    return torch.sigmoid(u)  # map to (0, 1)
 
 
 def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector, num_levels, use_lfm, args, use_bilinear_up=False):
