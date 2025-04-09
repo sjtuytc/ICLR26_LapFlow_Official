@@ -242,20 +242,15 @@ def train(args):
                             sample_models_allscale = [sample_model, smallest_model]
                         fake_sample_w_o_cfg = ours_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
-                            raise NotImplementedError("multi classes are not implemented yet")
-                            if isinstance(model, torch.nn.DataParallel) or isinstance(model, torch.nn.parallel.DistributedDataParallel):
-                                model_module = model.module
-                            else:
-                                model_module = model
-                            # TODO: set label_dropout here?
+                            # TODO: set label_dropout here to be more rigorous
                             args.cfg_scale = 1.5  # open cfg
                             rand = torch.cat([rand, rand], 0)
                             y_null = torch.tensor([args.num_classes] * sample_num, device=device)
                             class_sample = torch.cat([class_sample, y_null], 0)
                             model_kwargs = dict(y=class_sample, cfg_scale=args.cfg_scale)
-                            fake_sample_cfg = edify_image_sample_from_model(model_module, rand, model_kwargs, args)
+                            fake_sample_cfg = ours_sample_from_model(sample_models_allscale, scale_selector, rand, model_kwargs, args, use_lfm=args.use_lfm)[-1]
                             fake_sample_cfg, _ = fake_sample_cfg.chunk(2, dim=0)  # Remove null class samples
-                            fake_sample = torch.cat([fake_sample_w_o_cfg, fake_sample_cfg], dim=0)
+                            fake_sample = [torch.cat([fake_sample_w_o_cfg[-1], fake_sample_cfg], dim=0)]
                         else:
                             fake_sample = fake_sample_w_o_cfg
                         if args.image_space:

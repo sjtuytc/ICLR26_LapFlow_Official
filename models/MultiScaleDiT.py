@@ -374,7 +374,7 @@ class MultiScaleDiT(nn.Module):
             half = x[: len(x) // 2]
             combined = torch.cat([half, half], dim=0)
             combined_list.append(combined)
-        model_out_list = self.forward(t, combined_list, y)
+        model_out_list = self.forward(t=t, x_list=combined_list, var_scale=var_scale, y=y)
         model_out_list = list(model_out_list)
         # For exact reproducibility reasons, we apply classifier-free guidance on only
         # three channels by default. The standard approach to cfg applies it to all channels.
@@ -447,12 +447,12 @@ MultiScaleDiT_models = {
 def create_network(config):
     if config.use_origin_adm:
         raise NotImplementedError("The original ADM model is not implemented in this code.")
-    
+    model_num_classes = config.num_classes + 1 if config.num_classes > 1 else config.num_classes # enable CFG
     return MultiScaleDiT_models[config.model_type](
         input_size=config.input_size,
         in_channels=config.num_in_channels,
         class_dropout_prob=config.label_dropout,
-        num_classes=config.num_classes,
+        num_classes=model_num_classes,
         use_mot=config.use_mot,
         use_mask=config.use_mask,
     )

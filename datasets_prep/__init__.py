@@ -31,6 +31,7 @@ def get_dataset(args):
                     transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
                 ]
             )
+        dataset = ImageFolder(args.datadir, transform=transform)
         # dataset = ImageNet(
         #     args.datadir,
         #     split="train",
@@ -43,7 +44,6 @@ def get_dataset(args):
         #         ]
         #     ),
         # )
-        dataset = ImageFolder(args.datadir, transform=transform)
 
 
     elif args.dataset == "lsun_church":
