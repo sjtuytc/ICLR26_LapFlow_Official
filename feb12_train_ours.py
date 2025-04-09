@@ -76,10 +76,14 @@ def train(args):
     batch_size = args.batch_size
 
     dataset = get_dataset(args)
+    if args.overfit_exp or args.deterministic:
+        use_shuffle = False
+    else:
+        use_shuffle = True
     data_loader = torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=not args.overfit_exp,
+        shuffle=use_shuffle,
         num_workers=4,
         pin_memory=True,
         drop_last=True,
@@ -201,7 +205,7 @@ def train(args):
         x_overfit = x_overfit[0].repeat(batch_size, 1, 1, 1)
         y_overfit = y_overfit[0].repeat(batch_size)
 
-    best_epoch_loss, train_epoch_loss = 10000000.0, 10000000.0
+    best_epoch_loss, train_epoch_loss, fixed_rand = 10000000.0, 10000000.0, None
     for epoch in range(init_epoch, args.num_epoch + 1):
         for iteration, (x, y) in enumerate(data_loader):
             if args.overfit_exp:
@@ -224,9 +228,14 @@ def train(args):
             if accelerator.is_main_process and iteration == 0:
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
-                        torch.manual_seed(0)
                         sample_num = min([z_1_data.shape[0], 8])
-                        rand = torch.randn_like(z_1_data)[:sample_num]
+                        if not args.deterministic:
+                            torch.manual_seed(0)
+                            rand = torch.randn_like(z_1_data)[:sample_num]
+                        elif fixed_rand is None:
+                            rand = fixed_rand = torch.randn_like(z_1_data)[:sample_num]
+                        else:
+                            rand = fixed_rand
                         if y is not None:
                             if sample_num > args.num_classes: # used in Celeb
                                 class_sample = torch.randint(0, args.num_classes, size=(sample_num,), device=device)
@@ -521,6 +530,7 @@ if __name__ == "__main__":
     parser.add_argument("--use_lfm", action="store_true", default=False)
     parser.add_argument("--use_mask", action="store_true", default=False)
     parser.add_argument("--use_gvp", action="store_true", default=False)
+    parser.add_argument("--deterministic", action="store_true", default=False)
     parser.add_argument(
         "--save_content_every",
         type=int,
