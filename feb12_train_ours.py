@@ -235,7 +235,11 @@ def train(args):
                         else:
                             class_sample = None
                         args.compute_nfe, args.cfg_scale = False, 0.0
-                        sample_model = ema if args.use_ema else training_model
+                        if isinstance(training_model, torch.nn.DataParallel) or isinstance(training_model, torch.nn.parallel.DistributedDataParallel):
+                            training_model_module = training_model.module
+                        else:
+                            training_model_module = training_model
+                        sample_model = ema if args.use_ema else training_model_module
                         if scale_selector == 1:  # assume two levels here
                             sample_models_allscale = [sample_model]
                         else:
