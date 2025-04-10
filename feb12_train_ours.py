@@ -76,7 +76,7 @@ def train(args):
     batch_size = args.batch_size
 
     dataset = get_dataset(args)
-    if args.overfit_exp or args.deterministic:
+    if args.overfit_exp:
         use_shuffle = False
     else:
         use_shuffle = True
