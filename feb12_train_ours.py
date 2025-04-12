@@ -180,7 +180,10 @@ def train(args):
     else:
         global_step, epoch, init_epoch = 0, 0, 0
 
-    data_loader, training_model, optimizer, scheduler = accelerator.prepare(data_loader, training_model, optimizer, scheduler)
+    if args.fix_lr_scheduler_bug:
+        data_loader, training_model, optimizer = accelerator.prepare(data_loader, training_model, optimizer)
+    else:
+        data_loader, training_model, optimizer, scheduler = accelerator.prepare(data_loader, training_model, optimizer, scheduler)
 
     if args.use_ema:
         if isinstance(training_model, torch.nn.DataParallel) or isinstance(training_model, torch.nn.parallel.DistributedDataParallel):
@@ -531,6 +534,7 @@ if __name__ == "__main__":
     parser.add_argument("--use_mask", action="store_true", default=False)
     parser.add_argument("--use_gvp", action="store_true", default=False)
     parser.add_argument("--deterministic", action="store_true", default=False)
+    parser.add_argument("--fix_lr_scheduler_bug", action="store_true", default=False)
     parser.add_argument(
         "--save_content_every",
         type=int,
