@@ -54,7 +54,7 @@ def second_path(t, time_seg_small, scale, z_0_noise, data_term, args):
 #     return pi_t_lognormal
 
 def sample_logit_normal(param_m, param_s, t_shape):
-    std = torch.exp(torch.tensor(0.5 * param_s ** 2)).view(1).expand(t_shape)
+    std = torch.tensor(param_s).view(1).expand(t_shape)
     eps = torch.randn_like(std)
     u = param_m + eps * std
     return torch.sigmoid(u)  # map to (0, 1)
