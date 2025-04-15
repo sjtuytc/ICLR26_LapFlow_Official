@@ -7,8 +7,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from models.DiT import modulate, TimestepEmbedder, LabelEmbedder, FinalLayer, get_2d_sincos_pos_embed
 # from .modeling_dit import *
+from models.rope_embed import apply_rotary_emb, compute_axial_cis
 from timm.models.vision_transformer import PatchEmbed, Mlp
 import argparse
+from functools import partial
+
 
 # automatically import fused operators
 dropout_add_layer_norm = fused_mlp_func = memory_efficient_attention = flash_attn_func = None
@@ -65,7 +68,7 @@ class SelfAttention(nn.Module):
     def kv_caching(self, enable: bool): self.caching, self.cached_k, self.cached_v = enable, None, None
     
     # NOTE: attn_bias is None during inference because kv cache is enabled
-    def forward(self, x, attn_bias):
+    def forward(self, x, attn_bias,use_rope=False, freqs_cis=None):
         if self.use_mot:
             qkv = [F.linear(input=x[scale_id], weight=self.mat_qkvs[scale_id + self.num_levels - len(x)].weight, 
                              bias=torch.cat((self.q_biases[scale_id + self.num_levels - len(x)], 
@@ -76,6 +79,17 @@ class SelfAttention(nn.Module):
         else:
             B, L, C = x.shape
             qkv = F.linear(input=x, weight=self.mat_qkv.weight, bias=torch.cat((self.q_bias, self.zero_k_bias, self.v_bias))).view(B, L, 3, self.num_heads, self.head_dim)
+            if use_rope:
+                q,k,v=qkv[:,:,0], qkv[:,:,1], qkv[:,:,2] # q,k,v: BLHc
+                freqs_cis = freqs_cis.to(qkv.device)
+                # transpose into BHLc
+                q = q.permute(0, 2, 1, 3).contiguous() # BHLc   
+                k = k.permute(0, 2, 1, 3).contiguous() # BHLc
+                q,k = apply_rotary_emb(q,k, freqs_cis=freqs_cis)
+                # transpose back
+                q = q.permute(0, 2, 1, 3).contiguous() # BLHc
+                k = k.permute(0, 2, 1, 3).contiguous() # BLHc
+                qkv = torch.stack([q, k, v], dim=2) # BL3Hc
         main_type = qkv.dtype
         # qkv: BL3Hc
         using_flash = self.using_flash and attn_bias is None and qkv.dtype != torch.float32
@@ -149,7 +163,7 @@ class MultiScaleDiTBlock(nn.Module):
         casual_mask = torch.where(d <= dT, 0., -torch.inf).reshape(1, 1, self.T_sum, self.T_sum)
         self.register_buffer('casual_mask', casual_mask.contiguous())
 
-    def forward(self, x, c, pad_mask_list=None):
+    def forward(self, x, c, pad_mask_list=None, use_rope=False, freqs_cis=None):
         if self.use_mot:
             modulated_x = []
             gate_msas, shift_mlps, scale_mlps, gate_mlps = [], [], [], []
@@ -190,7 +204,7 @@ class MultiScaleDiTBlock(nn.Module):
             else:
                 attn_mask = None
             shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=1)
-            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=attn_mask)
+            x = x + gate_msa.unsqueeze(1) * self.attn(x=modulate(self.norm1(x), shift_msa, scale_msa), attn_bias=attn_mask, use_rope=use_rope, freqs_cis=freqs_cis)
             x = x + gate_mlp.unsqueeze(1) * self.mlp(modulate(self.norm2(x), shift_mlp, scale_mlp))
         return x
 
@@ -209,7 +223,9 @@ class MultiScaleDiT(nn.Module):
         num_classes=1000,
         learn_sigma=False,
         use_mask=False,
-        use_mot=False
+        use_mot=False,
+        use_rope=False,
+        rope_theta=10000.00
     ):
         super().__init__()
         self.input_size = input_size
@@ -221,6 +237,8 @@ class MultiScaleDiT(nn.Module):
         self.num_heads = num_heads
         self.use_mask = use_mask
         self.use_mot = use_mot
+        self.use_rope = use_rope
+        self.hidden_size = hidden_size
 
         # multi-scale settings
         self.L = sum([ele**2 for ele in self.input_size])
@@ -248,6 +266,20 @@ class MultiScaleDiT(nn.Module):
         self.initialize_weights()
         self.dtype = next(self.parameters()).dtype 
         self.sample_size = hidden_size
+        
+        # initi rope embedding
+        if self.use_rope:
+            print('using rotary positional encoding...')
+            self.freqs_cis=[]
+            self.rope_norm = self.input_size[-1] # use the largest resolution
+            self.compute_cis = partial(compute_axial_cis, dim=hidden_size//num_heads, theta=rope_theta, normalize=self.rope_norm)
+            pns = [in_size // patch_size for in_size in self.input_size]
+            for pn in pns:
+                freqs_cis = self.compute_cis(end_x = pn, end_y = pn)
+                self.freqs_cis.append(freqs_cis)
+            self.freqs_cis=torch.cat(self.freqs_cis,dim=0)
+        else:
+            self.freqs_cis = None
 
     def initialize_weights(self):
         # Initialize transformer layers:
@@ -262,7 +294,7 @@ class MultiScaleDiT(nn.Module):
         for i, embed in enumerate(self.x_embedder):
             pos_embed = get_2d_sincos_pos_embed(self.pos_embed[i].shape[-1], int(embed.num_patches ** 0.5))
             self.pos_embed[i].data.copy_(torch.from_numpy(pos_embed).float().unsqueeze(0))
-
+        
         # Initialize patch_embed like nn.Linear (instead of nn.Conv2d):
         for embed in self.x_embedder:
             w = embed.proj.weight.data
@@ -330,7 +362,17 @@ class MultiScaleDiT(nn.Module):
         output_list, pad_masks_list = [], []
         for i, x in enumerate(x_list):
             cur_real_idx = i + self.num_levels - len(x_list)
-            output_list.append(self.x_embedder[cur_real_idx](x) + self.pos_embed[cur_real_idx]) # T = H * W / patch_size ** 2
+            if not self.use_rope:
+                output_list.append(self.x_embedder[cur_real_idx](x) + self.pos_embed[cur_real_idx]) # T = H * W / patch_size ** 2
+            else:
+                output_list.append(self.x_embedder[cur_real_idx](x)) # T = H * W / patch_size ** 2
+            # else: # use rope
+            #     b, c, h, w = x.shape
+            #     max_res = self.input_size[-1] # use the largest resolution
+            #     x_embed = self.x_embedder[cur_real_idx](x)
+            #     freqs_cis = compute_axial_cis(dim=self.hidden_size, end_x=h, end_y=w, normalize=max_res)
+            #     x_embed = apply_rotary_emb(x_embed, freqs_cis)
+            #     output_list.append()
             if pad_masks is not None:
                 pad_masks_list.append(pad_masks[i].unsqueeze(-1) * torch.ones(x.shape[0], output_list[-1].shape[1], dtype=torch.bool, device=pad_masks[i].device))
         t = self.t_embedder(t)                   # (N, D)
@@ -348,7 +390,7 @@ class MultiScaleDiT(nn.Module):
             if pad_masks is not None:
                 pad_masks_list = torch.cat(pad_masks_list, dim=1)
             for block in self.blocks:
-                x = block(x, c, pad_masks_list)                      # (N, T_sum, D)
+                x = block(x, c, pad_masks_list, self.use_rope, self.freqs_cis)                      # (N, T_sum, D)
             # Compute split sizes based on output_list
             split_sizes = [one_output.shape[1] for one_output in output_list]
 
@@ -455,6 +497,7 @@ def create_network(config):
         num_classes=model_num_classes,
         use_mot=config.use_mot,
         use_mask=config.use_mask,
+        use_rope=config.use_rope
     )
 
 if __name__ == "__main__":
@@ -469,7 +512,11 @@ if __name__ == "__main__":
     parser.add_argument('--f', type=int, default=8, help='Downsampling factor')
     parser.add_argument('--num_in_channels', type=int, default=4, help='Downsampling factor')
     parser.add_argument('--label_dropout', type=float, default=0.1, help='Downsampling factor')
+    parser.add_argument('--use_mot', action='store_true')
+    parser.add_argument('--use_mask', action='store_true')
+    parser.add_argument('--use_rope', action='store_true')
     args = parser.parse_args()
+    args.input_size = [16, 32]
     model = create_network(args).cuda()
     B = 12
     x1 = torch.randn(B, 4, 8, 8).cuda()
@@ -480,7 +527,7 @@ if __name__ == "__main__":
 
     # # test forward
     # out1 = model([x1, x2, x3], t, y)
-    out1 = model(t, [x2, x3], y)
+    out1 = model(t, [x2, x3], None, y)
     # print output shapes
     for ele in out1:
         print(ele.shape)
