@@ -93,9 +93,10 @@ def train(args):
     exp_path = os.path.join(parent_dir, exp)
 
     scale_selector = args.scale_selector
+    prev_models = []
     if scale_selector == args.num_levels - 1:  # training smallest scale
         if not args.use_lfm:
-            args.image_size = args.image_size // 2
+            args.image_size = args.image_size // 2**(args.num_levels - 1)
         training_model = single_scale_create_network(args).to(device, dtype=dtype)
     else:
         assert args.num_levels == 2, "Only support two levels for now"
@@ -120,6 +121,7 @@ def train(args):
         image_res_largest = args.image_size // args.f
         args.input_size = [image_res_largest, image_res_largest // 2]
         training_model = multi_scale_create_network(args).to(device, dtype=dtype)
+        prev_models = [smallest_model]
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
 
@@ -252,10 +254,7 @@ def train(args):
                         else:
                             training_model_module = training_model
                         sample_model = ema if args.use_ema else training_model_module
-                        if scale_selector == 1:  # assume two levels here
-                            sample_models_allscale = [sample_model]
-                        else:
-                            sample_models_allscale = [sample_model, smallest_model]
+                        sample_models_allscale = [sample_model] + prev_models
                         fake_sample_w_o_cfg = ours_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             # TODO: set label_dropout here to be more rigorous
@@ -550,7 +549,7 @@ if __name__ == "__main__":
     parser.add_argument("--lognorm_m", type=float, default=0.0, help="step_size")
     parser.add_argument("--lognorm_s", type=float, default=1.0, help="step_size")
     parser.add_argument("--use_lognorm_sample", action="store_true", default=False)
-
+    parser.add_argument('--use_rope', action='store_true')
     # sampling arguments
     parser.add_argument("--lr_scheduler_min", type=float, default=1e-5, help="step_size")
     parser.add_argument("--use_karras_samplers", action="store_true", default=False)
