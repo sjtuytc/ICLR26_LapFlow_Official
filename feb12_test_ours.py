@@ -107,11 +107,14 @@ def ours_test(rank, gpu, args):
         for param in first_stage_model.parameters():
             param.requires_grad = False
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
+    dtype = torch.float32
 
-    # load model scale 0
-    if args.use_lfm:
-        testing_model = single_scale_create_network(args).to(device, dtype=dtype)
-        model_exp_path = os.path.join(parent_dir, args.exp + "_scale_1")
+    if args.use_mot:
+        assert args.num_levels == 2, "mot only support 2 levels"
+        image_res_largest = args.image_size // args.f
+        args.input_size = [image_res_largest, image_res_largest // 2]
+        testing_model = multi_scale_create_network(args).to(device, dtype=dtype)
+        model_exp_path = os.path.join(parent_dir, args.exp)
         if args.epoch_id != "best" and int(args.epoch_id) < 0:
             print("Loading content model...")
             model_ckpt = torch.load(
@@ -134,37 +137,64 @@ def ours_test(rank, gpu, args):
         testing_model.eval()
         for param in testing_model.parameters():
             param.requires_grad = False
-        save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
-    elif args.num_levels == 2:
-        args.image_size = args.image_size // 2
-        model_scale_1 = single_scale_create_network(args).to(device, dtype=dtype)
-        model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict'] 
-        model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
-        args.image_size = args.image_size * 2
-        image_res_largest = args.image_size // args.f
-        args.input_size = [image_res_largest, image_res_largest // 2]
-        model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
-        model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
-        model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
-        save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-")}"
-        # save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+        save_dir = "./generated_samples/{}/mot_exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
     else:
-        args.image_size = args.image_size // 4
-        model_scale_2 = single_scale_create_network(args).to(device, dtype=dtype)
-        model_scale_2_ckpt = torch.load(os.path.join(parent_dir, args.model_2_path), map_location=device)['model_dict'] 
-        model_scale_2 = safe_load_model(model_scale_2, model_scale_2_ckpt)
-        args.image_size = args.image_size * 4
-        image_res_largest = args.image_size // args.f
-        args.input_size = [image_res_largest // 2, image_res_largest // 4]
-        model_scale_1 = multi_scale_create_network(args).to(device, dtype=dtype)
-        model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict']
-        model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
-        args.input_size = [image_res_largest, image_res_largest // 2, image_res_largest // 4]
-        model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
-        model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
-        model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
-        save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+ 
-        args.model_1_path.replace("/", "-") + "-" +args.model_2_path.replace("/", "-")}"
+        if args.use_lfm:
+            testing_model = single_scale_create_network(args).to(device, dtype=dtype)
+            model_exp_path = os.path.join(parent_dir, args.exp + "_scale_1")
+            if args.epoch_id != "best" and int(args.epoch_id) < 0:
+                print("Loading content model...")
+                model_ckpt = torch.load(
+                os.path.join(model_exp_path, f"content.pth"),
+                    map_location=device,
+                )['model_dict']
+            else:
+                model_path = os.path.join(model_exp_path, f"model_{args.epoch_id}.pth")
+                print("Loading model from", model_path)
+                model_ckpt = torch.load(
+                    model_path,
+                    map_location=device,
+                )['model_dict']   # use this to load pretrained official released ckpt
+            print("Finish loading model")
+            # loading weights from ddp in single gpu             
+            for key in list(model_ckpt.keys()):
+                if key.startswith("module."):
+                    model_ckpt[key[7:]] = model_ckpt.pop(key)
+            testing_model.load_state_dict(model_ckpt, strict=True)
+            testing_model.eval()
+            for param in testing_model.parameters():
+                param.requires_grad = False
+            save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+        elif args.num_levels == 2:
+            args.image_size = args.image_size // 2
+            model_scale_1 = single_scale_create_network(args).to(device, dtype=dtype)
+            model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict'] 
+            model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
+            args.image_size = args.image_size * 2
+            image_res_largest = args.image_size // args.f
+            args.input_size = [image_res_largest, image_res_largest // 2]
+            model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
+            model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
+            model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
+            save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-")}"
+            # save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+        else:
+            args.image_size = args.image_size // 4
+            model_scale_2 = single_scale_create_network(args).to(device, dtype=dtype)
+            model_scale_2_ckpt = torch.load(os.path.join(parent_dir, args.model_2_path), map_location=device)['model_dict'] 
+            model_scale_2 = safe_load_model(model_scale_2, model_scale_2_ckpt)
+            args.image_size = args.image_size * 4
+            image_res_largest = args.image_size // args.f
+            args.input_size = [image_res_largest // 2, image_res_largest // 4]
+            model_scale_1 = multi_scale_create_network(args).to(device, dtype=dtype)
+            model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict']
+            model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
+            args.input_size = [image_res_largest, image_res_largest // 2, image_res_largest // 4]
+            model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
+            model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
+            model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
+            save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+ 
+            args.model_1_path.replace("/", "-") + "-" +args.model_2_path.replace("/", "-")}"
 
     iters_needed = args.n_sample // args.batch_size
     
@@ -205,17 +235,20 @@ def ours_test(rank, gpu, args):
                 model_kwargs = dict(y=y)
 
         if not args.use_karras_samplers:
-            if args.use_lfm:
-                scale = 1
-                sample_models = [testing_model]
-            elif args.num_levels == 2:
-                scale = 0
-                sample_models = [model_scale_0, model_scale_1]
+            if args.use_mot:
+                fake_sample = ours_sample_from_model([testing_model], 0, x, model_kwargs, args, use_lfm=False, largest_only=True)
             else:
-                assert args.num_levels == 3, "Only support 2 or 3 levels"
-                scale = 0
-                sample_models = [model_scale_0, model_scale_1, model_scale_2]
-            fake_sample = ours_sample_from_model(sample_models, scale, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
+                if args.use_lfm:
+                    scale = 1
+                    sample_models = [testing_model]
+                elif args.num_levels == 2:
+                    scale = 0
+                    sample_models = [model_scale_0, model_scale_1]
+                else:
+                    assert args.num_levels == 3, "Only support 2 or 3 levels"
+                    scale = 0
+                    sample_models = [model_scale_0, model_scale_1, model_scale_2]
+                fake_sample = ours_sample_from_model(sample_models, scale, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
 

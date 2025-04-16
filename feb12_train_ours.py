@@ -63,8 +63,10 @@ def train(args):
     assert torch.cuda.is_available(), "Training currently requires at least one GPU."
 
     # Setup accelerator:
-    additional_kwargs = {}
-    # additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
+    if not args.use_mot:
+        additional_kwargs = {}
+    else:
+        additional_kwargs = {"kwargs_handlers": [DistributedDataParallelKwargs(find_unused_parameters=True)]}  # temporal workaround
     if not args.close_wandb:
         accelerator = Accelerator(log_with="wandb", **additional_kwargs)
     else:
@@ -88,74 +90,80 @@ def train(args):
         pin_memory=True,
         drop_last=True,
     )
-    exp = args.exp + f"_scale_{args.scale_selector}"
+    exp = args.exp if args.use_mot else args.exp + f"_scale_{args.scale_selector}"
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
-
-    scale_selector = args.scale_selector
     prev_models = []
-    if args.num_levels == 2:
-        if scale_selector == args.num_levels - 1:  # training smallest scale
-            if not args.use_lfm:
-                args.image_size = args.image_size // 2**(args.num_levels - 1)
-            training_model = single_scale_create_network(args).to(device, dtype=dtype)
-        else:
-            if args.model_1_path is not None:
-                smallest_model_path = os.path.join(parent_dir, args.model_1_path)
-            else:
-                smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
-                smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
-            if not os.path.exists(smallest_model_path) and args.model_1_path is None:
-                smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
-            smallest_scale_ckpt = torch.load(smallest_model_path, map_location=device)[f'model_dict']
-            for key in list(smallest_scale_ckpt.keys()):
-                if key.startswith("module."):
-                    smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
-            args.image_size = args.image_size // 2
-            smallest_model = single_scale_create_network(args).to(device)
-            smallest_model.load_state_dict(smallest_scale_ckpt, strict=True)
-            smallest_model.eval()
-            for param in smallest_model.parameters():
-                param.requires_grad = False
-            args.image_size = args.image_size * 2
-            image_res_largest = args.image_size // args.f
-            args.input_size = [image_res_largest, image_res_largest // 2]
-            training_model = multi_scale_create_network(args).to(device, dtype=dtype)
-            prev_models = [smallest_model]
+    if args.use_mot:
+        assert args.num_levels == 2, "Only support two levels for now"
+        image_res_largest = args.image_size // args.f
+        args.input_size = [image_res_largest, image_res_largest // 2]
+        training_model = multi_scale_create_network(args).to(device, dtype=dtype)
+        scale_selector = 0
     else:
-        assert args.num_levels == 3, "Only support 2 or 3 levels for now"
-        assert not args.use_lfm, "LFM is not supported for 3 levels"
-        assert args.model_1_path is None, "model_1_path is not supported for 3 levels"
-        if scale_selector == 2:  # training smallest scale
-            args.image_size = args.image_size // 4
-            training_model = single_scale_create_network(args).to(device, dtype=dtype)
-        elif scale_selector == 1:
-            args.image_size = args.image_size // 4
-            model_scale_2 = single_scale_create_network(args).to(device, dtype=dtype)
-            model_2_path = os.path.join(parent_dir, args.exp + f"_scale_2", f"content.pth")
-            model_scale_2_ckpt = torch.load(model_2_path, map_location=device)['model_dict'] 
-            model_scale_2 = safe_load_model(model_scale_2, model_scale_2_ckpt)
-            args.image_size = args.image_size * 4
-            image_res_largest = args.image_size // args.f
-            args.input_size = [image_res_largest // 2, image_res_largest // 4]
-            training_model = multi_scale_create_network(args).to(device, dtype=dtype)
-            prev_models = [model_scale_2]
+        scale_selector = args.scale_selector
+        if args.num_levels == 2:
+            if scale_selector == args.num_levels - 1:  # training smallest scale
+                if not args.use_lfm:
+                    args.image_size = args.image_size // 2**(args.num_levels - 1)
+                training_model = single_scale_create_network(args).to(device, dtype=dtype)
+            else:
+                if args.model_1_path is not None:
+                    smallest_model_path = os.path.join(parent_dir, args.model_1_path)
+                else:
+                    smallest_model_exp_path = os.path.join(parent_dir, args.exp + f"_scale_{scale_selector + 1}")
+                    smallest_model_path = os.path.join(smallest_model_exp_path, f"model_best.pth")
+                if not os.path.exists(smallest_model_path) and args.model_1_path is None:
+                    smallest_model_path = os.path.join(smallest_model_exp_path, f"content.pth")
+                smallest_scale_ckpt = torch.load(smallest_model_path, map_location=device)[f'model_dict']
+                for key in list(smallest_scale_ckpt.keys()):
+                    if key.startswith("module."):
+                        smallest_scale_ckpt[key[7:]] = smallest_scale_ckpt.pop(key)
+                args.image_size = args.image_size // 2
+                smallest_model = single_scale_create_network(args).to(device)
+                smallest_model.load_state_dict(smallest_scale_ckpt, strict=True)
+                smallest_model.eval()
+                for param in smallest_model.parameters():
+                    param.requires_grad = False
+                args.image_size = args.image_size * 2
+                image_res_largest = args.image_size // args.f
+                args.input_size = [image_res_largest, image_res_largest // 2]
+                training_model = multi_scale_create_network(args).to(device, dtype=dtype)
+                prev_models = [smallest_model]
         else:
-            args.image_size = args.image_size // 4
-            model_scale_2 = single_scale_create_network(args).to(device, dtype=dtype)
-            model_2_path = os.path.join(parent_dir, args.exp + f"_scale_2", f"content.pth")
-            model_scale_2_ckpt = torch.load(model_2_path, map_location=device)['model_dict'] 
-            model_scale_2 = safe_load_model(model_scale_2, model_scale_2_ckpt)
-            args.image_size = args.image_size * 4
-            image_res_largest = args.image_size // args.f
-            args.input_size = [image_res_largest // 2, image_res_largest // 4]
-            model_scale_1 = multi_scale_create_network(args).to(device, dtype=dtype)
-            model_1_path = os.path.join(parent_dir, args.exp + f"_scale_1", f"content.pth")
-            model_scale_1_ckpt = torch.load(model_1_path, map_location=device)['model_dict']
-            model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
-            args.input_size = [image_res_largest, image_res_largest // 2, image_res_largest // 4]
-            training_model = multi_scale_create_network(args).to(device, dtype=dtype)
-            prev_models = [model_scale_1, model_scale_2]
+            assert args.num_levels == 3, "Only support 2 or 3 levels for now"
+            assert not args.use_lfm, "LFM is not supported for 3 levels"
+            assert args.model_1_path is None, "model_1_path is not supported for 3 levels"
+            if scale_selector == 2:  # training smallest scale
+                args.image_size = args.image_size // 4
+                training_model = single_scale_create_network(args).to(device, dtype=dtype)
+            elif scale_selector == 1:
+                args.image_size = args.image_size // 4
+                model_scale_2 = single_scale_create_network(args).to(device, dtype=dtype)
+                model_2_path = os.path.join(parent_dir, args.exp + f"_scale_2", f"content.pth")
+                model_scale_2_ckpt = torch.load(model_2_path, map_location=device)['model_dict'] 
+                model_scale_2 = safe_load_model(model_scale_2, model_scale_2_ckpt)
+                args.image_size = args.image_size * 4
+                image_res_largest = args.image_size // args.f
+                args.input_size = [image_res_largest // 2, image_res_largest // 4]
+                training_model = multi_scale_create_network(args).to(device, dtype=dtype)
+                prev_models = [model_scale_2]
+            else:
+                args.image_size = args.image_size // 4
+                model_scale_2 = single_scale_create_network(args).to(device, dtype=dtype)
+                model_2_path = os.path.join(parent_dir, args.exp + f"_scale_2", f"content.pth")
+                model_scale_2_ckpt = torch.load(model_2_path, map_location=device)['model_dict'] 
+                model_scale_2 = safe_load_model(model_scale_2, model_scale_2_ckpt)
+                args.image_size = args.image_size * 4
+                image_res_largest = args.image_size // args.f
+                args.input_size = [image_res_largest // 2, image_res_largest // 4]
+                model_scale_1 = multi_scale_create_network(args).to(device, dtype=dtype)
+                model_1_path = os.path.join(parent_dir, args.exp + f"_scale_1", f"content.pth")
+                model_scale_1_ckpt = torch.load(model_1_path, map_location=device)['model_dict']
+                model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
+                args.input_size = [image_res_largest, image_res_largest // 2, image_res_largest // 4]
+                training_model = multi_scale_create_network(args).to(device, dtype=dtype)
+                prev_models = [model_scale_1, model_scale_2]
     
     if args.use_grad_checkpointing and "DiT" in args.model_type:
         training_model.set_gradient_checkpointing()
@@ -351,11 +359,11 @@ def train(args):
                     best_epoch_loss = train_epoch_loss
                     torch.save(content, os.path.join(exp_path, "model_best.pth"))
                 
-                if epoch % args.save_ckpt_every == 0:  # commented out to save memory
+                if epoch % args.save_ckpt_every == 0:
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
                 
-            if accelerator.is_main_process and iteration == 0 and epoch <= 3 and args.num_levels == 2:  # visualize noise processes
+            if accelerator.is_main_process and iteration == 0 and epoch <= 3 and args.num_levels == 2 and not args.use_mot:  # visualize noise processes
                 t = torch.arange(0, 1.2, 0.2).view(-1, 1, 1, 1).to(device)
                 duplicated_z1_data = z_1_data[0].repeat(len(t), 1, 1, 1)
                 u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, duplicated_z1_data, t, 0, 
@@ -375,6 +383,8 @@ def train(args):
             # sample t
             t_schedule = 'linear' if not args.use_lognorm_sample else "lognorm"
             t = torch.rand((z_1_data.size(0),), dtype=dtype, device=device)  # in [0, 1]
+            if args.use_mot:
+                scale_selector = random.randint(0, args.num_levels - 1)
             if args.num_levels == 2:                    
                 if scale_selector == 0: # large res trained through [TIME_SEG_SMALL, 1]
                     if t_schedule == "linear":
@@ -396,7 +406,7 @@ def train(args):
             # estimate velocity
             v = training_model(t.squeeze(), x_t, var_scale=var_scale, y=y)
             report_dict, loss = {}, 0
-            if scale_selector < args.num_levels - 1:
+            if scale_selector < args.num_levels - 1 or args.use_mot:
                 for i in range(len(v)):
                     cur_loss = F.mse_loss(v[i], u[i]) * loss_scales[i]
                     report_dict[f"loss_scale_{i}"] = cur_loss.item()
@@ -406,7 +416,6 @@ def train(args):
             else:
                 loss = (u - v).pow(2).mean(dim=(1, 2, 3)).mean() * loss_scales[-1]
                 loss = loss.mean()
-                # loss = F.mse_loss(v, u)
                 report_dict = {"loss": loss.item(), "epoch": epoch}
             train_epoch_loss += loss.item() * len(x)
             loss.backward()

@@ -104,6 +104,8 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 x_t = (1 - (1 - epsilon) * t) * z_0_noise + t * data_term  # eq 7
                 u = - (1-epsilon) * z_0_noise + data_term  # eq 8
             var_scale = z_0_noise.std() if args.variance_aware else None
+            if args.use_mot:
+                x_t, u = tuple([x_t]), [u]
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
             if args.path_type == "square":
@@ -201,13 +203,23 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
             return_images.append(denoised_scale_0_final)
         else:
             noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, 2)
-            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1], var_scale=noise_laplacians[1].std() if args.variance_aware else None)
-            model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0], var_scale=[noise_laplacians[0].std(), noise_laplacians[1].std()] if args.variance_aware else None)
+            if args.use_mot:
+                model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[0], var_scale=None)
+                model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0], var_scale=None)  # same model
+                init_input = tuple([noise_laplacians[1]])
+            else:
+                model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1], var_scale=noise_laplacians[1].std() if args.variance_aware else None)
+                model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0], var_scale=[noise_laplacians[0].std(), noise_laplacians[1].std()] if args.variance_aware else None)
+                init_input = noise_laplacians[1]
             # generating the lowest scale
             current_t = torch.tensor([0.0, args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_scale_1 = partial_odeint(model_stage_1, noise_laplacians[1], current_t, adjoint_params=model_stage_1_parameters)  # eq 10
-            assert len(denoised_scale_1) == 3, "should have 3 outputs"
-            return_images.append(denoised_scale_1[-1])
+            denoised_scale_1 = partial_odeint(model_stage_1, init_input, current_t, adjoint_params=model_stage_1_parameters)  # eq 10
+            if args.use_mot:
+                denoised_state_1_seg = denoised_scale_1[0][1]
+            else:
+                assert len(denoised_scale_1) == 3, "should have 3 outputs"
+                return_images.append(denoised_scale_1[-1])
+                denoised_state_1_seg = denoised_scale_1[1]
             # generating the largest scale
             current_t = torch.tensor([args.time_seg_small, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
             if args.path_type == "second_more":
@@ -217,14 +229,15 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
             else:
                 sigma_t_seg = 1 - args.time_seg_small if not args.use_gvp else np.sin((1 - args.time_seg_small) * np.pi / 2)
                 noise_at_segment = noise_laplacians[0] * sigma_t_seg
-            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_at_segment, denoised_scale_1[1]]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
+            denoised_allscales = partial_odeint(model_stage_0, tuple([noise_at_segment, denoised_state_1_seg]), current_t, adjoint_params=model_stage_0_parameters)  # eq 14
             final_scale_0, final_scale_1 = denoised_allscales[0][-1], denoised_allscales[1][-1]
             if args.path_type == "second_more":
                 denoised_scale_0_final = final_scale_0
             else:
                 # recover from laplacian
                 denoised_scale_0_final = final_scale_0 + up(final_scale_1)
-                return_images[0] = final_scale_0 + up(return_images[0])
+                if not args.use_mot:  # only works for separate model
+                    return_images[0] = final_scale_0 + up(return_images[0])
             return_images.append(denoised_scale_0_final)
     else:
         assert args.num_levels == 3, "only support 2 or 3 levels for now"
