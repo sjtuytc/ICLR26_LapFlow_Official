@@ -22,7 +22,7 @@ from sampler.random_util import get_generator
 from torch import nn
 from torch.multiprocessing import Process
 from tqdm import tqdm
-from sampler.ours_sample import ours_sample_from_model
+from sampler.ours_sample import ours_sample_from_model, safe_load_model
 from PIL import Image
 import lmdb
 import torchvision.transforms as transforms
@@ -32,17 +32,6 @@ from datasets_prep.lmdb_datasets import LMDBDataset
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
 FIXER_SOLVER = ["euler", "rk4", "midpoint", "stochastic"]
-
-
-def safe_load_model(model, model_ckpt):
-    for key in list(model_ckpt.keys()):
-        if key.startswith("module."):
-            model_ckpt[key[7:]] = model_ckpt.pop(key)
-    model.load_state_dict(model_ckpt, strict=True)
-    model.eval()
-    for param in model.parameters():
-        param.requires_grad = False
-    return model
     
     
 def ours_test(rank, gpu, args):
@@ -146,7 +135,7 @@ def ours_test(rank, gpu, args):
         for param in testing_model.parameters():
             param.requires_grad = False
         save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
-    else:
+    elif args.num_levels == 2:
         args.image_size = args.image_size // 2
         model_scale_1 = single_scale_create_network(args).to(device, dtype=dtype)
         model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict'] 
@@ -159,6 +148,23 @@ def ours_test(rank, gpu, args):
         model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
         save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-")}"
         # save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
+    else:
+        args.image_size = args.image_size // 4
+        model_scale_2 = single_scale_create_network(args).to(device, dtype=dtype)
+        model_scale_2_ckpt = torch.load(os.path.join(parent_dir, args.model_2_path), map_location=device)['model_dict'] 
+        model_scale_2 = safe_load_model(model_scale_2, model_scale_2_ckpt)
+        args.image_size = args.image_size * 4
+        image_res_largest = args.image_size // args.f
+        args.input_size = [image_res_largest // 2, image_res_largest // 4]
+        model_scale_1 = multi_scale_create_network(args).to(device, dtype=dtype)
+        model_scale_1_ckpt = torch.load(os.path.join(parent_dir, args.model_1_path), map_location=device)['model_dict']
+        model_scale_1 = safe_load_model(model_scale_1, model_scale_1_ckpt)
+        args.input_size = [image_res_largest, image_res_largest // 2, image_res_largest // 4]
+        model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
+        model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
+        model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
+        save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+ 
+        args.model_1_path.replace("/", "-") + "-" +args.model_2_path.replace("/", "-")}"
 
     iters_needed = args.n_sample // args.batch_size
     
@@ -202,9 +208,13 @@ def ours_test(rank, gpu, args):
             if args.use_lfm:
                 scale = 1
                 sample_models = [testing_model]
-            else:
+            elif args.num_levels == 2:
                 scale = 0
                 sample_models = [model_scale_0, model_scale_1]
+            else:
+                assert args.num_levels == 3, "Only support 2 or 3 levels"
+                scale = 0
+                sample_models = [model_scale_0, model_scale_1, model_scale_2]
             fake_sample = ours_sample_from_model(sample_models, scale, x, model_kwargs, args, use_lfm=args.use_lfm, largest_only=True)
         else:
             raise NotImplementedError("Not implemented")
@@ -295,6 +305,7 @@ if __name__ == "__main__":
     parser.add_argument("--epoch_id", type=str)
     parser.add_argument("--model_0_path", type=str)
     parser.add_argument("--model_1_path", type=str)
+    parser.add_argument("--model_2_path", type=str)
     parser.add_argument("--n_sample", type=int, default=50000, help="number of sampled images")
 
     parser.add_argument(
@@ -395,7 +406,7 @@ if __name__ == "__main__":
     parser.add_argument("--master_port", type=str, default="6000", help="port for master")
     parser.add_argument("--num_levels", type=int, default=3, help="in channel image")
     parser.add_argument("--time_seg_small", type=float, default=0.9, help="two level segments")
-
+    parser.add_argument("--time_segments", type=float, nargs='+', default=[0.33, 0.67], help="List of time segments for different levels")
     args = parser.parse_args()
     args.world_size = args.num_proc_node * args.num_process_per_node
     size = args.num_process_per_node
