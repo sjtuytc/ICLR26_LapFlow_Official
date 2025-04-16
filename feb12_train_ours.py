@@ -298,6 +298,8 @@ def train(args):
                             training_model_module = training_model
                         sample_model = ema if args.use_ema else training_model_module
                         sample_models_allscale = [sample_model] + prev_models
+                        if args.use_mot:
+                            scale_selector = 0
                         fake_sample_w_o_cfg = ours_sample_from_model(sample_models_allscale, scale_selector, rand, {"y": class_sample}, args, use_lfm=args.use_lfm)
                         if args.num_classes > 1:  # only open CFG when there are more than one class
                             # TODO: set label_dropout here to be more rigorous
