@@ -7,7 +7,7 @@
 #SBATCH --mem-per-cpu=32G              # Allocate 32 GB per CPU core
 #SBATCH --output=./saved_info/latest/O-%x.%j
 #SBATCH --error=./saved_info/latest/O-%x.%jE
-#SBATCH --exclude=atl1-1-03-014-30-0,atl1-1-03-015-16-0
+#SBATCH --exclude=atl1-1-03-014-30-0,atl1-1-03-015-16-0,atl1-1-03-014-16-0
 
 ADDITIONAL_ARG="$@" 
 # Load necessary modules and activate the environment if needed
