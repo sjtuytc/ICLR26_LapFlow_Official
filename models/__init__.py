@@ -10,21 +10,20 @@ def create_network(config):
 
     if "DiT" not in config.model_type:
         return get_edm_network(config)
-    model_num_classes = config.num_classes + 1 if config.num_classes > 1 else config.num_classes # enable CFG
     if "MultiScale" in config.model_type:
         largest_size = config.image_size // config.f  # 32
         return MultiScaleDiT_models[config.model_type](
             input_size=[largest_size // 4, largest_size // 2, largest_size],
             in_channels=config.num_in_channels,
             class_dropout_prob=config.label_dropout,
-            num_classes=model_num_classes,
+            num_classes=config.num_classes,
         )
     else:
         return DiT_models[config.model_type](
             img_resolution=config.image_size // config.f,
             in_channels=config.num_in_channels,
             label_dropout=config.label_dropout,
-            num_classes=model_num_classes,
+            num_classes=config.num_classes,
         )
 
 

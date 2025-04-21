@@ -105,7 +105,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
                 u = - (1-epsilon) * z_0_noise + data_term  # eq 8
             var_scale = z_0_noise.std() if args.variance_aware else None
             if args.use_mot:
-                x_t, u = tuple([x_t]), [u]
+                x_t, u, var_scale = tuple([x_t]), [u], None
         else:  # scale_selector = 0
             noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
             if args.path_type == "square":

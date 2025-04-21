@@ -179,7 +179,7 @@ def ours_test(rank, gpu, args):
             model_scale_0 = multi_scale_create_network(args).to(device, dtype=dtype)
             model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
             model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
-            save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-") + "-CFG-"+str(args.cfg_scale)"}
+            save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+args.model_1_path.replace("/", "-") + "-CFG-"+str(args.cfg_scale)}"
             # save_dir = "./generated_samples/{}/exp{}_ep{}_m{}".format(args.dataset, args.exp, args.epoch_id, args.method)
         else:
             args.image_size = args.image_size // 4

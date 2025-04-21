@@ -489,12 +489,11 @@ MultiScaleDiT_models = {
 def create_network(config):
     if config.use_origin_adm:
         raise NotImplementedError("The original ADM model is not implemented in this code.")
-    model_num_classes = config.num_classes + 1 if config.num_classes > 1 else config.num_classes # enable CFG
     return MultiScaleDiT_models[config.model_type](
         input_size=config.input_size,
         in_channels=config.num_in_channels,
         class_dropout_prob=config.label_dropout,
-        num_classes=model_num_classes,
+        num_classes=config.num_classes,
         use_mot=config.use_mot,
         use_mask=config.use_mask,
         use_rope=config.use_rope
