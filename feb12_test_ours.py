@@ -28,6 +28,7 @@ import lmdb
 import torchvision.transforms as transforms
 import io
 from datasets_prep.lmdb_datasets import LMDBDataset
+from torchvision.datasets import ImageFolder
 
 
 ADAPTIVE_SOLVER = ["dopri5", "dopri8", "adaptive_heun", "bosh3"]
@@ -65,6 +66,7 @@ def ours_test(rank, gpu, args):
                         img = one_d[0]
                         img.save(os.path.join(real_img_dir, f"{global_idx}.jpg"))
                         global_idx += 1
+            use_existing_stat = False
         else:
             assert args.image_size == 128, "Only support 128x128 CelebA"
             data_dir = "data/celeba-lmdb"
@@ -90,8 +92,9 @@ def ours_test(rank, gpu, args):
         real_img_dir = "pytorch_fid/lsun_bedroom_stat.npy"
     elif args.dataset in ["latent_imagenet_256", "imagenet_256"]:
         real_img_dir = "pytorch_fid/imagenet_stat.npy"
+        use_existing_stat = True
     else:
-        real_img_dir = args.real_img_dir
+        raise NotImplementedError("Other datasets are not supported.")
 
     to_range_0_1 = lambda x: (x + 1.0) / 2.0
     dtype = torch.float32
@@ -194,7 +197,7 @@ def ours_test(rank, gpu, args):
             model_scale_0_ckpt = torch.load(os.path.join(parent_dir, args.model_0_path), map_location=device)['model_dict']
             model_scale_0 = safe_load_model(model_scale_0, model_scale_0_ckpt)
             save_dir = f"./generated_samples/{args.dataset}/{args.model_0_path.replace("/", "-")+"-"+ 
-            args.model_1_path.replace("/", "-") + "-" +args.model_2_path.replace("/", "-")}"
+            args.model_1_path.replace("/", "-") + "-" +args.model_2_path.replace("/", "-") + "-CFG-"+str(args.cfg_scale)}"
 
     iters_needed = args.n_sample // args.batch_size
     
@@ -293,6 +296,8 @@ def ours_test(rank, gpu, args):
         if rank == 0:
             paths = [save_dir, real_img_dir]
             kwargs = {"batch_size": 200, "device": device, "dims": 2048}
+            if use_existing_stat:
+                kwargs['resize'] = 0
             print("Calculating FID ...")
             fid = calculate_fid_given_paths(paths=paths, **kwargs)
             print("FID = {}".format(fid))
