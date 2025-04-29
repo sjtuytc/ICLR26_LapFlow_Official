@@ -94,10 +94,12 @@ def train(args):
     parent_dir = "./saved_info/latent_flow/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir, exp)
     prev_models = []
-    if args.use_mot:
-        assert args.num_levels == 2, "Only support two levels for now"
+    if args.use_mot:            
         image_res_largest = args.image_size // args.f
-        args.input_size = [image_res_largest, image_res_largest // 2]
+        if args.num_levels == 3:
+            args.input_size = [image_res_largest, image_res_largest // 2, image_res_largest // 4]
+        else:
+            args.input_size = [image_res_largest, image_res_largest // 2]
         training_model = multi_scale_create_network(args).to(device, dtype=dtype)
         scale_selector = 0
     else:
@@ -402,8 +404,8 @@ def train(args):
                         t = t
             else:
                 assert t_schedule == "linear", "Only linear schedule is supported for now"
-                time_segments = [0.0] + args.time_segments + [1.0]
-                t = time_segments[scale_selector] + t * (time_segments[scale_selector + 1] - time_segments[scale_selector])
+                time_segments = [0.0] + args.time_segments[::-1] + [1.0]
+                t = time_segments[scale_selector + 1] + t * (1 - time_segments[scale_selector + 1])
             t = t.view(-1, 1, 1, 1)
             u, x_t, loss_scales, var_scale = generate_xt_and_u(args.time_segments, args.time_seg_small, z_1_data, t, scale_selector, 
                                                     num_levels=args.num_levels, use_lfm=args.use_lfm, args=args, use_bilinear_up=args.bilinear_up)

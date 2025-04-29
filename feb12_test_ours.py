@@ -113,9 +113,11 @@ def ours_test(rank, gpu, args):
     dtype = torch.float32
 
     if args.use_mot:
-        assert args.num_levels == 2, "mot only support 2 levels"
         image_res_largest = args.image_size // args.f
-        args.input_size = [image_res_largest, image_res_largest // 2]
+        if args.num_levels == 3:
+            args.input_size = [image_res_largest, image_res_largest // 2, image_res_largest // 4]
+        else:
+            args.input_size = [image_res_largest, image_res_largest // 2]
         testing_model = multi_scale_create_network(args).to(device, dtype=dtype)
         model_exp_path = os.path.join(parent_dir, args.exp)
         if args.epoch_id != "best" and int(args.epoch_id) < 0:

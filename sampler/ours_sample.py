@@ -142,7 +142,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
         var_scale = None
         loss_scales = [1.0 for i in range(num_levels-scale_selector)]
         assert not args.variance_aware, "variance aware not implemented for 3 levels"
-        T_list = [1] + time_segments + [0]
+        T_list = [1] + time_segments[::-1] + [0]
         def get_alpha_t(t, scale):
             return (t - T_list[scale+1]) / (1 - T_list[scale+1])
         def get_alpha_t_grad(t, scale):
@@ -158,7 +158,7 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
         sigma_grad_all = [get_sigma_t_grad(t) for i in range(3)]
         x_t = [alpha_all[i] * z_1_all_scales[i] + sigma_all[i] * noise_laplacian[i] for i in range(3)][scale_selector:]
         u = [alpha_grad_all[i] * z_1_all_scales[i] + sigma_grad_all[i] * noise_laplacian[i] for i in range(3)][scale_selector:]
-        if scale_selector <= 1:
+        if args.use_mot or scale_selector <= 1:
             x_t = tuple(x_t)
         else:
             x_t = x_t[0]
@@ -253,12 +253,21 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
             return_images.append(denoised_scale_0_final)
         else:
             noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, num_levels=3)
-            model_stage_2, model_stage_2_parameters = get_denoiser_from_model(models[2], var_scale=None)
-            model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1], var_scale=None)
-            model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0], var_scale=None)
-
+            if args.use_mot:
+                model_stage_2, model_stage_2_parameters = get_denoiser_from_model(models[0], var_scale=None)
+                model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[0], var_scale=None)
+                model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0], var_scale=None)  # same model
+                init_input = tuple([noise_laplacians[2]])
+            else:
+                model_stage_2, model_stage_2_parameters = get_denoiser_from_model(models[2], var_scale=None)
+                model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[1], var_scale=None)
+                model_stage_0, model_stage_0_parameters = get_denoiser_from_model(models[0], var_scale=None)
+                init_input = noise_laplacians[2]
             current_t = torch.tensor([0.0, args.time_segments[0]], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            denoised_scale_2 = partial_odeint(model_stage_2, noise_laplacians[2], current_t, adjoint_params=model_stage_2_parameters)[-1]  # eq 10
+            if args.use_mot:
+                denoised_scale_2 = partial_odeint(model_stage_2, init_input, current_t, adjoint_params=model_stage_2_parameters)[0][-1]  # eq 10
+            else:
+                denoised_scale_2 = partial_odeint(model_stage_2, init_input, current_t, adjoint_params=model_stage_2_parameters)[-1]  # eq 10
             current_t = torch.tensor([args.time_segments[0], args.time_segments[1]], dtype=noise_gaussian_scale_0.dtype, device="cuda")
             noise_at_segment = noise_laplacians[1] * (1 - args.time_segments[0])
             denoised_all_scales = partial_odeint(model_stage_1, tuple([noise_at_segment, denoised_scale_2]), current_t, adjoint_params=model_stage_1_parameters)
