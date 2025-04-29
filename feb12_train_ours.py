@@ -277,7 +277,9 @@ def train(args):
                 if epoch % args.plot_every == 0:
                     with torch.no_grad():
                         sample_num = min([z_1_data.shape[0], 8])
-                        if not args.deterministic:
+                        if 'imagenet' in args.dataset:
+                            rand = torch.randn_like(z_1_data)[:sample_num]
+                        elif not args.deterministic:
                             torch.manual_seed(0)
                             rand = torch.randn_like(z_1_data)[:sample_num]
                         elif fixed_rand is None:

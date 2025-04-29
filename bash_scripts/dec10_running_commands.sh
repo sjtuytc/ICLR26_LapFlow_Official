@@ -4,7 +4,7 @@
 # use run_sbatch_every_two_hours.sh to auto requeue jobs
 srun --time=4:00:00 --gres=gpu:H100:4 --partition=ice-gpu --cpus-per-task=4 --mem-per-cpu=6G --pty bash
 srun --time=2:00:00 --gres=gpu:H200:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty --exclude=atl1-1-03-012-8-0 bash
-srun --time=2:00:00 --gres=gpu:H200:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty --nodelist=atl1-1-03-013-26-0 bash
+srun --time=2:00:00 --gres=gpu:H200:8 --partition=coe-gpu --cpus-per-task=8 --mem-per-cpu=32G --pty --nodelist=atl1-1-03-014-16-0 bash
 
 bash bash_scripts/jan23_run_repeatedly_one_node.sh + Running command
 
