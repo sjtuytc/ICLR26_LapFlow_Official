@@ -179,3 +179,8 @@ def generate_laplacian_pyramid(max_res_data, num_levels, disable_residual=False,
     return laplacian_data # List of tensors, ordered min_res to max_res
 
 
+def generate_multiscale_noise(max_noise, num_levels):
+    if num_levels == 2:
+        return generate_laplacian_pyramid(max_noise, 2)
+    else:
+        return [max_noise, torch.randn_like(down(max_noise, 2)), torch.randn_like(down(max_noise, 4))]

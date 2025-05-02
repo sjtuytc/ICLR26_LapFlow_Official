@@ -251,9 +251,11 @@ def train(args):
     start_time = time()
     
     if args.overfit_exp:
-        x_overfit, y_overfit = next(iter(data_loader))
-        x_overfit = x_overfit[0].repeat(batch_size, 1, 1, 1)
-        y_overfit = y_overfit[0].repeat(batch_size)
+        x_overfit, y_overfit = dataset[0]
+        x_overfit = x_overfit.repeat(batch_size, 1, 1, 1)
+        if type(y_overfit) == int:
+            y_overfit = torch.tensor(y_overfit)
+        y_overfit = y_overfit.repeat(batch_size)
 
     best_epoch_loss, train_epoch_loss, fixed_rand = 10000000.0, 10000000.0, None
     for epoch in range(init_epoch, args.num_epoch + 1):
@@ -368,7 +370,7 @@ def train(args):
                 if epoch % args.save_ckpt_every == 0:
                     torch.save(content, os.path.join(exp_path, "model_{}.pth".format(epoch)))
                 train_epoch_loss = 0.0
-                
+            # render and save ckpt ends here    
             if accelerator.is_main_process and iteration == 0 and epoch <= 3 and args.num_levels == 2 and not args.use_mot:  # visualize noise processes
                 t = torch.arange(0, 1.2, 0.2).view(-1, 1, 1, 1).to(device)
                 duplicated_z1_data = z_1_data[0].repeat(len(t), 1, 1, 1)
@@ -451,6 +453,9 @@ def train(args):
                     )
                     # Reset monitoring variables:
                     log_steps = 0
+            if iteration >= 50 and args.overfit_exp:  # quick overfit
+                break
+        # one epoch ends here
         if not args.no_lr_decay:
             scheduler.step()
 

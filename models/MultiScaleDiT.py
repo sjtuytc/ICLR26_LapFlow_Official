@@ -385,7 +385,7 @@ class MultiScaleDiT(nn.Module):
             res_list = []
             for idx, cur_x in enumerate(x):
                 res_list.append(self.unpatchify(self.final_layers[i + self.num_levels - len(x)](cur_x, c)))
-        else:  # this is not supported
+        else:
             x = torch.cat(output_list, dim=1)        # (N, T_sum, D)
             if pad_masks is not None:
                 pad_masks_list = torch.cat(pad_masks_list, dim=1)

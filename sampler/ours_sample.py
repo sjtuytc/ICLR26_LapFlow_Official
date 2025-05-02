@@ -5,7 +5,7 @@ import torch.nn as nn
 from functools import partial
 from torchdiffeq import odeint_adjoint as odeint
 import torch.nn.functional as F
-from sampler.edify_image_sample import NFECount, down, up, generate_laplacian_pyramid, ADAPTIVE_SOLVER, FIXER_SOLVER, LAPLACIAN_SCALING_FACTOR
+from sampler.edify_image_sample import NFECount, down, up, generate_laplacian_pyramid, ADAPTIVE_SOLVER, FIXER_SOLVER, LAPLACIAN_SCALING_FACTOR, generate_multiscale_noise
 
 
 def safe_load_model(model, model_ckpt):
@@ -107,7 +107,8 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             if args.use_mot:
                 x_t, u, var_scale = tuple([x_t]), [u], None
         else:  # scale_selector = 0
-            noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
+            # noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
+            noise_laplacian = generate_multiscale_noise(z_0_noise, num_levels)
             if args.path_type == "square":
                 x_t_0, u_0, loss_scale_0 = square_path(t, time_seg_small, 0, noise_laplacian[0], z_1_all_scales[0], args)
                 x_t_1, u_1, loss_scale_1 = square_path(t, time_seg_small, 1, noise_laplacian[1], z_1_all_scales[1], args)
@@ -151,7 +152,8 @@ def generate_xt_and_u(time_segments, time_seg_small, z_1_data, t, scale_selector
             return 1 - t
         def get_sigma_t_grad(t):
             return -1
-        noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
+        noise_laplacian = generate_multiscale_noise(z_0_noise, num_levels)
+        # noise_laplacian = generate_laplacian_pyramid(z_0_noise, num_levels)
         alpha_all = [get_alpha_t(t, i) for i in range(3)]
         sigma_all = [get_sigma_t(t) for i in range(3)]
         alpha_grad_all = [get_alpha_t_grad(t, i) for i in range(3)]
@@ -244,15 +246,16 @@ def ours_sample_from_model(models, scale_selector, noise_gaussian_scale_0, model
         assert not use_lfm, "only support use lfm for 2 levels"
         assert not args.use_gvp, "only support use gvp for 2 levels"
         if scale_selector == 2 or scale_selector == 1:
-            # this vis not important
+            # this visualization is not important
             current_t = torch.tensor([0.0, 1.0], dtype=noise_gaussian_scale_0.dtype, device="cuda")
-            noise_gaussian_scale_2 = down(down(noise_gaussian_scale_0, 2), 2)
+            noise_gaussian_scale_2 = down(down(noise_gaussian_scale_0, 2), 2)  # this is inconsistent
             model_stage_2, model_stage_2_parameters = get_denoiser_from_model(models[-1], var_scale=None)
             denoised_scale_0 = partial_odeint(model_stage_2, noise_gaussian_scale_2, current_t, adjoint_params=model_stage_2_parameters)
             denoised_scale_0_final = denoised_scale_0[-1]
             return_images.append(denoised_scale_0_final)
         else:
-            noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, num_levels=3)
+            noise_laplacians = generate_multiscale_noise(noise_gaussian_scale_0, num_levels=3)
+            # noise_laplacians = generate_laplacian_pyramid(noise_gaussian_scale_0, num_levels=3)
             if args.use_mot:
                 model_stage_2, model_stage_2_parameters = get_denoiser_from_model(models[0], var_scale=None)
                 model_stage_1, model_stage_1_parameters = get_denoiser_from_model(models[0], var_scale=None)
